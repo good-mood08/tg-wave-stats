@@ -7,6 +7,7 @@ import android.net.Uri
 import android.util.LruCache
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.shape.CircleShape
@@ -65,9 +66,13 @@ fun ArtworkImage(
     isCircle: Boolean = false,
     cornerRadius: Dp = 14.dp,
     directBitmap: Bitmap? = null,
-    onBitmapLoaded: ((ImageBitmap) -> Unit)? = null
+    onBitmapLoaded: ((ImageBitmap) -> Unit)? = null,
+    expandable: Boolean = false,
+    expandTitle: String = fallbackTitle,
+    expandSubtitle: String? = null
 ) {
     val context = LocalContext.current
+    val openFullscreen = LocalArtworkViewer.current
     val shape = if (isCircle) CircleShape else RoundedCornerShape(cornerRadius)
     var loadedBitmap by remember(imageUrl) {
         mutableStateOf(imageUrl?.let { ArtworkMemoryCache.get(it) })
@@ -109,7 +114,24 @@ fun ArtworkImage(
     Box(
         modifier = modifier
             .clip(shape)
-            .background(Brush.linearGradient(listOf(pair.first, pair.second))),
+            .background(Brush.linearGradient(listOf(pair.first, pair.second)))
+            .then(
+                if (expandable && shownBitmap != null) {
+                    Modifier.clickable {
+                        openFullscreen(
+                            FullscreenArtworkRequest(
+                                imageUrl = imageUrl,
+                                directBitmap = directBitmap,
+                                title = expandTitle,
+                                subtitle = expandSubtitle,
+                                isArtistPortrait = isCircle
+                            )
+                        )
+                    }
+                } else {
+                    Modifier
+                }
+            ),
         contentAlignment = Alignment.Center
     ) {
         if (shownBitmap != null) {
@@ -226,7 +248,7 @@ fun loadCachedBitmapSync(cacheDir: File, imageUrl: String?): Bitmap? {
     }
 }
 
-private suspend fun loadImageBitmap(source: String, cacheDir: File): ImageBitmap? = withContext(Dispatchers.IO) {
+internal suspend fun loadImageBitmap(source: String, cacheDir: File): ImageBitmap? = withContext(Dispatchers.IO) {
     try {
         if (source.startsWith("file:", ignoreCase = true)) {
             val path = Uri.parse(source).path ?: return@withContext null

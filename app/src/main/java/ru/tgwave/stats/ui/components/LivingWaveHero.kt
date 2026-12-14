@@ -179,10 +179,10 @@ private fun HeroAmbientAuraCanvas(
         if (w <= 0f || h <= 0f) return@Canvas
 
         val leftCenter = Offset(w * 0.22f, h * 0.36f)
-        val leftRadius = w * (0.72f + 0.18f * kick)
+        val leftRadius = w * (0.72f + 0.14f * kick)
         drawCircle(
             brush = Brush.radialGradient(
-                colors = listOf(primaryGlow.copy(alpha = 0.22f + 0.34f * kick), Color.Transparent),
+                colors = listOf(primaryGlow.copy(alpha = 0.20f + 0.24f * kick), Color.Transparent),
                 center = leftCenter,
                 radius = leftRadius
             ),
@@ -191,10 +191,10 @@ private fun HeroAmbientAuraCanvas(
         )
 
         val rightCenter = Offset(w * 0.85f, h * 0.44f)
-        val rightRadius = w * (0.64f + 0.14f * snare)
+        val rightRadius = w * (0.64f + 0.10f * snare)
         drawCircle(
             brush = Brush.radialGradient(
-                colors = listOf(secondaryGlow.copy(alpha = 0.16f + 0.24f * snare), Color.Transparent),
+                colors = listOf(secondaryGlow.copy(alpha = 0.14f + 0.16f * snare), Color.Transparent),
                 center = rightCenter,
                 radius = rightRadius
             ),
@@ -342,7 +342,7 @@ private fun HeroShowcaseCard(
         .background(Color(0xFF14141A).copy(alpha = 0.84f))
         .border(
             width = 1.dp,
-            color = primaryGlow.copy(alpha = if (isPlaying) 0.16f + beat.kick * 0.54f else 0.14f),
+            color = primaryGlow.copy(alpha = if (isPlaying) 0.14f + beat.kick * 0.28f else 0.14f),
             shape = cardShape
         )
     val clickMod = if (shownTitle != null && shownArtist != null) {
@@ -362,6 +362,7 @@ private fun HeroShowcaseCard(
                 isPlaying = isPlaying,
                 hasAudioPermission = hasAudioPermission,
                 isLiveAudioFft = beat.isLiveAudioFft,
+                effectiveBpm = beat.effectiveBpm,
                 kick = beat.kick,
                 primaryGlow = primaryGlow,
                 cassetteMode = cassetteMode,
@@ -482,6 +483,7 @@ private fun HeroCardHeaderRow(
     isPlaying: Boolean,
     hasAudioPermission: Boolean,
     isLiveAudioFft: Boolean,
+    effectiveBpm: Int,
     kick: Float,
     primaryGlow: Color,
     cassetteMode: Boolean,
@@ -556,7 +558,7 @@ private fun HeroCardHeaderRow(
                             .background(YandexColors.WaveEmerald)
                     )
                     Text(
-                        text = "LIVE БИТ",
+                        text = "LIVE · $effectiveBpm BPM",
                         color = YandexColors.WaveEmerald,
                         fontSize = 9.sp,
                         fontWeight = FontWeight.ExtraBold,
@@ -614,11 +616,11 @@ private fun HeroCoverRow(
             contentAlignment = Alignment.Center
         ) {
             Canvas(modifier = Modifier.fillMaxSize()) {
-                val r = (size.minDimension / 2f) * (0.98f + kick * 0.28f)
+                val r = (size.minDimension / 2f) * (0.98f + kick * 0.22f)
                 drawCircle(
                     brush = Brush.radialGradient(
                         colors = listOf(
-                            primaryGlow.copy(alpha = if (isPlaying) 0.24f + 0.48f * kick else 0.14f),
+                            primaryGlow.copy(alpha = if (isPlaying) 0.18f + 0.36f * kick else 0.14f),
                             Color.Transparent
                         ),
                         center = center,
@@ -626,17 +628,6 @@ private fun HeroCoverRow(
                     ),
                     radius = r
                 )
-                if (isPlaying && kick > 0.22f) {
-                    val coverPx = 96.dp.toPx() * (1f + kick * 0.085f)
-                    val topLeft = Offset((size.width - coverPx) / 2f, (size.height - coverPx) / 2f)
-                    drawRoundRect(
-                        color = primaryGlow.copy(alpha = (kick * 0.72f).coerceIn(0f, 0.85f)),
-                        topLeft = topLeft,
-                        size = Size(coverPx, coverPx),
-                        cornerRadius = CornerRadius(18.dp.toPx(), 18.dp.toPx()),
-                        style = Stroke(width = 2.dp.toPx())
-                    )
-                }
             }
 
             ArtworkImage(
@@ -645,10 +636,13 @@ private fun HeroCoverRow(
                 fallbackTitle = artist,
                 cornerRadius = 18.dp,
                 onBitmapLoaded = onBitmapLoaded,
+                expandable = true,
+                expandTitle = title,
+                expandSubtitle = artist,
                 modifier = Modifier
                     .size(96.dp)
                     .graphicsLayer {
-                        val s = 1f + if (isPlaying) kick * 0.085f else 0f
+                        val s = 1f + if (isPlaying) kick * 0.045f else 0f
                         scaleX = s
                         scaleY = s
                     }

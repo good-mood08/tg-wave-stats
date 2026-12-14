@@ -73,7 +73,6 @@ fun CassetteDeckView(
     var leftAngleDeg by remember { mutableFloatStateOf(0f) }
     var rightAngleDeg by remember { mutableFloatStateOf(0f) }
     val latestProgress by rememberUpdatedState(progress)
-    val latestBeat by rememberUpdatedState(beat)
 
     LaunchedEffect(isPlaying) {
         if (!isPlaying) return@LaunchedEffect
@@ -82,9 +81,8 @@ fun CassetteDeckView(
             withFrameNanos { now ->
                 val dt = ((now - lastNs) / 1_000_000_000f).coerceIn(0f, 0.08f)
                 val p = latestProgress.coerceIn(0f, 1f)
-                val beatBoost = 1f + latestBeat.kick * 0.28f
-                val leftSpeed = (62f + p * 46f) * beatBoost
-                val rightSpeed = (108f - p * 46f) * beatBoost
+                val leftSpeed = 58f + p * 44f
+                val rightSpeed = 102f - p * 44f
                 leftAngleDeg = (leftAngleDeg + dt * leftSpeed) % 360f
                 rightAngleDeg = (rightAngleDeg + dt * rightSpeed) % 360f
                 lastNs = now
@@ -93,7 +91,7 @@ fun CassetteDeckView(
     }
 
     val clampedProgress = progress.coerceIn(0f, 1f)
-    val shellBorderAlpha = if (isPlaying) 0.18f + beat.kick * 0.52f else 0.14f
+    val shellBorderAlpha = if (isPlaying) 0.16f + beat.kick * 0.28f else 0.14f
 
     Column(
         modifier = modifier
@@ -158,6 +156,9 @@ fun CassetteDeckView(
                         directBitmap = directBitmap,
                         fallbackTitle = artist,
                         cornerRadius = 8.dp,
+                        expandable = true,
+                        expandTitle = title,
+                        expandSubtitle = artist,
                         modifier = Modifier.size(if (compact) 42.dp else 48.dp)
                     )
                     Column(
@@ -254,12 +255,12 @@ fun CassetteDeckView(
                     size = Size(bridgeEndX - bridgeStartX, h * 0.56f),
                     cornerRadius = CornerRadius(6.dp.toPx(), 6.dp.toPx())
                 )
-                val tapeAlpha = if (isPlaying) (0.28f + beat.kick * 0.55f + beat.snare * 0.25f).coerceIn(0f, 1f) else 0.18f
+                val tapeAlpha = if (isPlaying) (0.24f + beat.kick * 0.38f + beat.snare * 0.18f).coerceIn(0f, 1f) else 0.18f
                 drawLine(
                     color = accentColor.copy(alpha = tapeAlpha),
                     start = Offset(leftCenter.x, h * 0.76f),
                     end = Offset(rightCenter.x, h * 0.76f),
-                    strokeWidth = (1.6f + beat.kick * 0.9f).dp.toPx()
+                    strokeWidth = 1.8.dp.toPx()
                 )
                 for (tick in 0..4) {
                     val tx = bridgeStartX + ((bridgeEndX - bridgeStartX) * (tick / 4f))
@@ -273,8 +274,8 @@ fun CassetteDeckView(
                 }
 
                 if (isPlaying && beat.kick > 0.04f) {
-                    val haloR = hubRadius * (1.28f + beat.kick * 0.45f)
-                    val haloAlpha = (beat.kick * 0.42f).coerceIn(0f, 0.5f)
+                    val haloR = hubRadius * (1.24f + beat.kick * 0.30f)
+                    val haloAlpha = (beat.kick * 0.28f).coerceIn(0f, 0.36f)
                     drawCircle(
                         brush = Brush.radialGradient(
                             colors = listOf(accentColor.copy(alpha = haloAlpha), Color.Transparent),

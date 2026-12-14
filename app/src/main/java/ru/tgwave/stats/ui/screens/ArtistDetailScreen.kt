@@ -153,6 +153,9 @@ fun ArtistDetailScreen(
                             imageUrl = detail.imageUrl,
                             fallbackTitle = detail.artistName,
                             isCircle = true,
+                            expandable = true,
+                            expandTitle = detail.artistName,
+                            expandSubtitle = "Исполнитель",
                             modifier = Modifier.size(88.dp)
                         )
                         Column(
@@ -440,6 +443,9 @@ private fun ArtistDetailTrackRow(
             imageUrl = track.coverUrl,
             fallbackTitle = track.artistName,
             cornerRadius = 8.dp,
+            expandable = true,
+            expandTitle = track.title,
+            expandSubtitle = track.artistName,
             modifier = Modifier.size(48.dp)
         )
         Spacer(modifier = Modifier.width(12.dp))

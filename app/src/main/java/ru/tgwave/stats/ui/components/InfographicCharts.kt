@@ -1558,6 +1558,9 @@ fun ReleaseErasCard(
                     imageUrl = inspectedYearStat.topTrackCoverUrl,
                     fallbackTitle = inspectedYearStat.topArtistName,
                     cornerRadius = 8.dp,
+                    expandable = true,
+                    expandTitle = inspectedYearStat.topTrackTitle,
+                    expandSubtitle = inspectedYearStat.topArtistName,
                     modifier = Modifier.size(42.dp)
                 )
                 Column(
@@ -1720,6 +1723,9 @@ private fun EraEndpointTrackRow(
             imageUrl = track.coverUrl ?: track.artistImageUrl,
             fallbackTitle = track.artistName,
             cornerRadius = 8.dp,
+            expandable = true,
+            expandTitle = track.title,
+            expandSubtitle = track.artistName,
             modifier = Modifier.size(38.dp)
         )
         Column(modifier = Modifier.weight(1f)) {

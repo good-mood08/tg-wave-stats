@@ -39,6 +39,7 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -61,7 +62,10 @@ import ru.tgwave.stats.ui.DetailScreenState
 import ru.tgwave.stats.ui.MainViewModel
 import ru.tgwave.stats.ui.audio.rememberAudioSyncPermissionState
 import ru.tgwave.stats.ui.audio.rememberLiveBeatFrame
+import ru.tgwave.stats.ui.components.ArtworkFullscreenOverlay
 import ru.tgwave.stats.ui.components.ArtworkImage
+import ru.tgwave.stats.ui.components.FullscreenArtworkRequest
+import ru.tgwave.stats.ui.components.LocalArtworkViewer
 import ru.tgwave.stats.ui.components.YandexBottomBar
 import ru.tgwave.stats.ui.components.YandexMiniPlayerBar
 import ru.tgwave.stats.ui.components.formatTrackTime
@@ -104,6 +108,7 @@ class MainActivity : ComponentActivity() {
                 val liveNowPlaying by viewModel.liveNowPlaying.collectAsState()
                 val snackbarHostState = remember { SnackbarHostState() }
                 var isHomeHeroVisible by remember { mutableStateOf(true) }
+                var fullscreenArtwork by remember { mutableStateOf<FullscreenArtworkRequest?>(null) }
                 var lastLiveSnapshot by remember { mutableStateOf(liveNowPlaying) }
                 if (liveNowPlaying != null) {
                     lastLiveSnapshot = liveNowPlaying
@@ -115,7 +120,8 @@ class MainActivity : ComponentActivity() {
                     isPlaying = liveNowPlaying?.isPlaying == true,
                     positionMs = liveNowPlaying?.positionMs ?: 0L,
                     trackBpm = liveNowPlaying?.bpm ?: state.recentEvents.firstOrNull()?.bpm,
-                    hasAudioPermission = hasAudioPermission
+                    hasAudioPermission = hasAudioPermission,
+                    trackKey = liveNowPlaying?.let { "${it.artist}::${it.title}" }
                 )
 
                 BackHandler(enabled = state.activeDetail != null) {
@@ -144,7 +150,8 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
-                Box(modifier = Modifier.fillMaxSize()) {
+                CompositionLocalProvider(LocalArtworkViewer provides { fullscreenArtwork = it }) {
+                    Box(modifier = Modifier.fillMaxSize()) {
                     Scaffold(
                         containerColor = YandexColors.Background,
                         contentWindowInsets = WindowInsets(0, 0, 0, 0),
@@ -283,10 +290,21 @@ class MainActivity : ComponentActivity() {
                         WrappedStoriesOverlay(
                             report = state.report,
                             onClose = viewModel::closeWrappedStories,
-                            onShareReport = {
-                                ReportImageExporter.shareReportAsPng(this@MainActivity, state.report)
+                            externalPaused = fullscreenArtwork != null,
+                            onShareReport = { posterStyle ->
+                                ReportImageExporter.shareReportAsPng(
+                                    context = this@MainActivity,
+                                    report = state.report,
+                                    style = posterStyle
+                                )
                             }
                         )
+                    }
+
+                    ArtworkFullscreenOverlay(
+                        request = fullscreenArtwork,
+                        onDismiss = { fullscreenArtwork = null }
+                    )
                     }
                 }
             }
@@ -363,6 +381,9 @@ private fun DayEventsDialog(
                                 imageUrl = event.coverUrl ?: event.artistImageUrl,
                                 fallbackTitle = event.primaryArtist,
                                 cornerRadius = 8.dp,
+                                expandable = true,
+                                expandTitle = event.title,
+                                expandSubtitle = event.artistsDisplay,
                                 modifier = Modifier.size(40.dp)
                             )
                             Spacer(modifier = Modifier.width(10.dp))

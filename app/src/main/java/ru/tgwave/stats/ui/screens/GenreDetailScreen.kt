@@ -286,6 +286,9 @@ private fun GenreArtistRow(
             imageUrl = artist.imageUrl,
             fallbackTitle = artist.artistName,
             isCircle = true,
+            expandable = true,
+            expandTitle = artist.artistName,
+            expandSubtitle = "Исполнитель",
             modifier = Modifier.size(50.dp)
         )
         Spacer(modifier = Modifier.width(12.dp))
@@ -362,6 +365,9 @@ private fun GenreTrackRow(
             imageUrl = track.coverUrl,
             fallbackTitle = track.artistName,
             cornerRadius = 8.dp,
+            expandable = true,
+            expandTitle = track.title,
+            expandSubtitle = track.artistName,
             modifier = Modifier.size(48.dp)
         )
         Spacer(modifier = Modifier.width(12.dp))

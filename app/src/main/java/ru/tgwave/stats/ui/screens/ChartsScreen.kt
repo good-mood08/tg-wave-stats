@@ -388,6 +388,9 @@ private fun TrackPodiumCard(
                     imageUrl = track.coverUrl,
                     fallbackTitle = track.artistName,
                     cornerRadius = 14.dp,
+                    expandable = true,
+                    expandTitle = track.title,
+                    expandSubtitle = track.artistName,
                     modifier = Modifier.size(if (isFirst) 110.dp else 84.dp)
                 )
                 Spacer(modifier = Modifier.height(8.dp))
@@ -474,6 +477,9 @@ private fun ArtistPodiumCard(
                     imageUrl = artist.imageUrl,
                     fallbackTitle = artist.artistName,
                     isCircle = true,
+                    expandable = true,
+                    expandTitle = artist.artistName,
+                    expandSubtitle = "Исполнитель",
                     modifier = Modifier.size(if (isFirst) 110.dp else 84.dp)
                 )
                 Spacer(modifier = Modifier.height(8.dp))
@@ -539,7 +545,10 @@ private fun TrackChartRow(
             imageUrl = track.coverUrl,
             fallbackTitle = track.artistName,
             modifier = Modifier.size(48.dp),
-            cornerRadius = 8.dp
+            cornerRadius = 8.dp,
+            expandable = true,
+            expandTitle = track.title,
+            expandSubtitle = track.artistName
         )
         Spacer(modifier = Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1f)) {
@@ -631,6 +640,9 @@ private fun ArtistChartRow(
             imageUrl = artist.imageUrl,
             fallbackTitle = artist.artistName,
             isCircle = true,
+            expandable = true,
+            expandTitle = artist.artistName,
+            expandSubtitle = "Исполнитель",
             modifier = Modifier.size(48.dp)
         )
         Spacer(modifier = Modifier.width(12.dp))

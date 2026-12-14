@@ -823,6 +823,9 @@ private fun TopArtistSpotlightCard(
                 imageUrl = artist.imageUrl,
                 fallbackTitle = artist.artistName,
                 isCircle = true,
+                expandable = true,
+                expandTitle = artist.artistName,
+                expandSubtitle = "Исполнитель #1",
                 modifier = Modifier.size(92.dp)
             )
             Spacer(modifier = Modifier.width(16.dp))
@@ -1032,7 +1035,10 @@ private fun RecentEventRow(
             imageUrl = event.coverUrl ?: event.artistImageUrl,
             fallbackTitle = event.primaryArtist,
             modifier = Modifier.size(48.dp),
-            cornerRadius = 8.dp
+            cornerRadius = 8.dp,
+            expandable = true,
+            expandTitle = event.title,
+            expandSubtitle = event.artistsDisplay
         )
         Spacer(modifier = Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1f)) {

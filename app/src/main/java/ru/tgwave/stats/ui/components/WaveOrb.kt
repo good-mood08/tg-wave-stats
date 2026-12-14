@@ -195,6 +195,9 @@ fun YandexMiniPlayerBar(
                 directBitmap = if (remoteUrl == null) liveNowPlaying.coverBitmap else null,
                 fallbackTitle = liveNowPlaying.artist,
                 cornerRadius = 8.dp,
+                expandable = true,
+                expandTitle = liveNowPlaying.title,
+                expandSubtitle = liveNowPlaying.artist,
                 modifier = Modifier.size(42.dp)
             )
             Spacer(modifier = Modifier.width(10.dp))

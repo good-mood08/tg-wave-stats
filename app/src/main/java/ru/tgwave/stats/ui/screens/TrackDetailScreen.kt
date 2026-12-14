@@ -134,7 +134,8 @@ fun TrackDetailScreen(
         isPlaying = !isThisTrackLive && previewSpinning,
         positionMs = previewPosMs,
         trackBpm = detail.bpm,
-        hasAudioPermission = false
+        hasAudioPermission = false,
+        trackKey = "${detail.artistName}::${detail.title}"
     )
     val beat = if (isThisTrackLive) liveBeat else previewBeat
     val requestAudioPermission = onRequestAudioPermission
@@ -304,17 +305,20 @@ fun TrackDetailScreen(
                                 onBitmapLoaded = { bmp ->
                                     coroutineScope.launch { rawColors = extractVibrantCoverColors(bmp) }
                                 },
+                                expandable = true,
+                                expandTitle = detail.title,
+                                expandSubtitle = detail.artistName,
                                 modifier = Modifier
                                     .size(210.dp)
                                     .graphicsLayer {
-                                        val s = 1f + if (effectivePlaying) beat.kick * 0.08f else 0f
+                                        val s = 1f + if (effectivePlaying) beat.kick * 0.045f else 0f
                                         scaleX = s
                                         scaleY = s
                                     }
                                     .border(
                                         width = 1.5.dp,
                                         color = primaryColor.copy(
-                                            alpha = if (effectivePlaying) 0.28f + beat.kick * 0.55f else 0.25f
+                                            alpha = if (effectivePlaying) 0.22f + beat.kick * 0.30f else 0.22f
                                         ),
                                         shape = RoundedCornerShape(24.dp)
                                     )
@@ -410,6 +414,9 @@ fun TrackDetailScreen(
                                 imageUrl = detail.artistImageUrl ?: effectiveCover,
                                 fallbackTitle = detail.primaryArtist,
                                 isCircle = true,
+                                expandable = true,
+                                expandTitle = detail.artistName,
+                                expandSubtitle = "Исполнитель",
                                 modifier = Modifier.size(38.dp)
                             )
                             Column(modifier = Modifier.weight(1f)) {
