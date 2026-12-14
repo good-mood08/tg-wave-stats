@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">ТГ Волна</string>
+    <string name="service_name">ТГ Волна — трекер музыки Telegram</string>
+</resources>
