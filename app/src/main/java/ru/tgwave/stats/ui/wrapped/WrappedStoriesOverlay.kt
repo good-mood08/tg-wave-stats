@@ -382,17 +382,21 @@ private fun WrappedFluidBackground(
             )
         }
 
-        // Oversized diagonal editorial watermark
+        // Oversized diagonal editorial watermark kept safely inside viewport bounds
+        val wmSize = if (watermark.length >= 5) 56.sp else 78.sp
         Text(
             text = watermark,
-            color = Color.White.copy(alpha = 0.045f),
-            fontSize = 112.sp,
+            color = Color.White.copy(alpha = 0.055f),
+            fontSize = wmSize,
             fontWeight = FontWeight.Black,
+            letterSpacing = 2.sp,
             maxLines = 1,
+            softWrap = false,
             modifier = Modifier
                 .align(Alignment.BottomEnd)
-                .offset(x = 24.dp, y = (-38).dp)
-                .graphicsLayer { rotationZ = -14f }
+                .navigationBarsPadding()
+                .padding(end = 16.dp, bottom = 112.dp)
+                .graphicsLayer { rotationZ = -10f }
         )
     }
 }

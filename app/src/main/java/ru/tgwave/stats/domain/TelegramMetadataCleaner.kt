@@ -33,11 +33,11 @@ object TelegramMetadataCleaner {
     private val multiSpaceRegex = Regex("\\s{2,}")
     private val separatorRegex = Regex("\\s+[—–\\-]\\s+")
     private val featSplitRegex = Regex(
-        "\\s+(?:feat\\.?|ft\\.?|featuring|при\\s+уч\\.?|x|×|&)\\s+|\\s*,\\s*",
+        "\\s+(?:feat\\.?|ft\\.?|featuring|при\\s+уч\\.?|vs\\.?|x|х|×|&|/|\\+)\\s+|\\s*[,;]\\s*",
         RegexOption.IGNORE_CASE
     )
     private val featParenRegex = Regex(
-        "\\s*[\\[(]\\s*(?:feat\\.?|ft\\.?|featuring|при\\s+уч\\.?)[^\\])]*[\\])]",
+        "\\s*[\\[(]\\s*(?:feat\\.?|ft\\.?|featuring|при\\s+уч\\.?|prod\\.?)[^\\])]*[\\])]",
         RegexOption.IGNORE_CASE
     )
 

@@ -438,14 +438,16 @@ class MetadataEnricher(private val db: StatsDatabaseHelper) {
         strippedArtist: String,
         catalogArtistName: String?
     ): Boolean {
-        if (candidate.isBlank()) return false
+        val normCand = normalizeWords(candidate)
+        if (normCand.isBlank()) return false
         val targets = listOfNotNull(
             cleanArtist.takeIf { it.isNotBlank() },
             strippedArtist.takeIf { it.isNotBlank() },
             catalogArtistName?.takeIf { it.isNotBlank() }
-        )
-        return targets.any { t ->
-            candidate.contains(t, ignoreCase = true) || t.contains(candidate, ignoreCase = true)
+        ).map { normalizeWords(it) }.filter { it.isNotBlank() }
+        return targets.any { normT ->
+            normCand == normT ||
+                (minOf(normCand.length, normT.length) >= 3 && (normCand.contains(normT) || normT.contains(normCand)))
         }
     }
 

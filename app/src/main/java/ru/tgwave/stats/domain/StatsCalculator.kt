@@ -35,6 +35,81 @@ object StatsCalculator {
         "Понедельник", "Вторник", "Среда", "Четверг", "Пятница", "Суббота", "Воскресенье"
     )
 
+    private val multiSpaceRegex = Regex("\\s+")
+
+    private val unknownArtistKeys = setOf(
+        "",
+        "неизвестный артист",
+        "неизвестный исполнитель",
+        "unknown",
+        "unknown artist",
+        "<unknown>"
+    )
+
+    private fun isUnknownArtist(name: String): Boolean {
+        val rawLower = name.trim().lowercase(Locale.ROOT)
+        if (rawLower in unknownArtistKeys) return true
+        return canonicalArtistKey(name) in unknownArtistKeys
+    }
+
+    private fun canonicalArtistKey(rawName: String): String {
+        val primary = TelegramMetadataCleaner.extractPrimaryArtist(rawName)
+        return primary
+            .lowercase(Locale.ROOT)
+            .replace('ё', 'е')
+            .trim('.', ',', '!', '?', ';', ':', '\'', '"', '«', '»', '-', '–', '—', '_', '(', ')', ' ')
+            .replace(multiSpaceRegex, " ")
+            .trim()
+    }
+
+    private fun canonicalTitleKey(rawTitle: String): String {
+        return rawTitle
+            .lowercase(Locale.ROOT)
+            .replace('ё', 'е')
+            .replace(multiSpaceRegex, " ")
+            .trim()
+    }
+
+    private fun hasProperCase(name: String): Int {
+        val hasUpper = name.any { it.isUpperCase() }
+        val isAllLower = name == name.lowercase(Locale.ROOT)
+        return if (hasUpper && !isAllLower) 1 else 0
+    }
+
+    private fun pickBestDisplayName(names: List<String>, fallback: String): String {
+        val cleaned = names.map { it.trim() }.filter { it.isNotEmpty() }
+        if (cleaned.isEmpty()) return fallback.trim().ifEmpty { fallback }
+        val counts = cleaned.groupingBy { it }.eachCount()
+        return counts.entries.maxWithOrNull(
+            compareBy<Map.Entry<String, Int>>(
+                { it.value },
+                { hasProperCase(it.key) },
+                { if (it.key.contains('ё', ignoreCase = true)) 1 else 0 },
+                { it.key.length }
+            )
+        )?.key ?: fallback
+    }
+
+    private fun pickTopTrackTitle(group: List<ListeningEvent>): String {
+        val bestTrackGroup = group
+            .groupBy { canonicalTitleKey(it.title) }
+            .values
+            .maxWithOrNull(trackGroupComparator)
+            ?: return group.first().title
+        return pickBestDisplayName(bestTrackGroup.map { it.title }, bestTrackGroup.first().title)
+    }
+
+    private val artistGroupComparator = compareByDescending<List<ListeningEvent>> { g ->
+        g.sumOf { max(it.listenedMs, 0L) }
+    }.thenByDescending { it.size }
+        .thenByDescending { g -> g.map { canonicalTitleKey(it.title) }.toSet().size }
+        .thenByDescending { computeAvgCompletionPercent(it) }
+
+    private val trackGroupComparator = compareByDescending<List<ListeningEvent>> { g ->
+        g.sumOf { max(it.listenedMs, 0L) }
+    }.thenByDescending { it.size }
+        .thenByDescending { computeAvgCompletionPercent(it) }
+
     fun monthName(month1To12: Int): String {
         return russianMonthsNominative.getOrElse(month1To12 - 1) { "Месяц" }
     }
@@ -74,55 +149,72 @@ object StatsCalculator {
         val totalMinutes = (totalMs / 60_000.0).roundToInt()
         val totalPlays = filtered.size
         val uniqueTrackKeys = filtered.map { trackKey(it) }.toSet()
-        val uniqueArtistKeys = filtered.map { it.primaryArtist.lowercase(Locale.ROOT) }.toSet()
+        val knownArtistEvents = filtered.filterNot { isUnknownArtist(it.primaryArtist) }
+        val uniqueArtistKeys = knownArtistEvents
+            .map { canonicalArtistKey(it.primaryArtist) }
+            .filter { it.isNotBlank() }
+            .toSet()
 
-        // Top Artists
-        val artistGroups = filtered.groupBy { it.primaryArtist.lowercase(Locale.ROOT) }
+        // Top Artists (ranked by real listening time, excluding unknown placeholder)
+        val artistGroups = knownArtistEvents
+            .groupBy { canonicalArtistKey(it.primaryArtist) }
+            .filterKeys { it.isNotBlank() }
         val totalArtistMs = max(1L, totalMs)
-        val topArtists = artistGroups.values.map { group ->
-            val displayName = group.groupingBy { it.primaryArtist }.eachCount()
-                .maxByOrNull { it.value }?.key ?: group.first().primaryArtist
-            val artistMs = group.sumOf { max(it.listenedMs, 0L) }
-            val topTrack = group.groupingBy { it.title }.eachCount()
-                .maxByOrNull { it.value }?.key ?: group.first().title
-            val imageUrl = bestImageUrl(group.map { it.artistImageUrl } + group.map { it.coverUrl })
-            ArtistStat(
-                artistName = displayName,
-                playCount = group.size,
-                listenedMinutes = (artistMs / 60_000.0).roundToInt(),
-                sharePercent = ((artistMs * 100.0) / totalArtistMs).roundToInt().coerceIn(0, 100),
-                topTrackTitle = topTrack,
-                imageUrl = imageUrl
-            )
-        }.sortedWith(compareByDescending<ArtistStat> { it.playCount }.thenByDescending { it.listenedMinutes })
+        val topArtists = artistGroups.values
+            .sortedWith(artistGroupComparator)
+            .map { group ->
+                val displayName = pickBestDisplayName(
+                    group.map { TelegramMetadataCleaner.extractPrimaryArtist(it.primaryArtist) },
+                    group.first().primaryArtist
+                )
+                val artistMs = group.sumOf { max(it.listenedMs, 0L) }
+                val topTrack = pickTopTrackTitle(group)
+                val imageUrl = bestImageUrl(group.map { it.artistImageUrl } + group.map { it.coverUrl })
+                ArtistStat(
+                    artistName = displayName,
+                    playCount = group.size,
+                    listenedMinutes = (artistMs / 60_000.0).roundToInt(),
+                    sharePercent = ((artistMs * 100.0) / totalArtistMs).roundToInt().coerceIn(0, 100),
+                    topTrackTitle = topTrack,
+                    imageUrl = imageUrl
+                )
+            }
 
-        // Top Tracks
+        // Top Tracks (ranked by real listening time)
         val trackGroups = filtered.groupBy { trackKey(it) }
-        val topTracks = trackGroups.values.map { group ->
-            buildTrackStat(group, zoneId)
-        }.sortedWith(compareByDescending<TrackStat> { it.playCount }.thenByDescending { it.listenedMinutes })
+        val topTracks = trackGroups.values
+            .sortedWith(trackGroupComparator)
+            .map { group -> buildTrackStat(group, zoneId) }
 
         // Genre DNA
         val genreGroups = filtered.groupBy { it.genre.ifBlank { GenreMapper.DEFAULT_TG_GENRE } }
-        val genreStats = genreGroups.entries.map { (genreName, group) ->
-            val genreMs = group.sumOf { max(it.listenedMs, 0L) }
-            val topAvatars = group
-                .groupBy { it.primaryArtist.lowercase(Locale.ROOT) }
-                .values
-                .sortedByDescending { g -> g.sumOf { max(it.listenedMs, 0L) } }
-                .mapNotNull { g -> bestImageUrl(g.map { it.artistImageUrl } + g.map { it.coverUrl }) }
-                .filter { it.startsWith("http", ignoreCase = true) }
-                .distinct()
-                .take(3)
-            GenreStat(
-                genre = genreName,
-                playCount = group.size,
-                listenedMinutes = (genreMs / 60_000.0).roundToInt(),
-                sharePercent = ((genreMs * 100.0) / totalArtistMs).roundToInt().coerceIn(0, 100),
-                colorHex = GenreMapper.colorForGenre(genreName),
-                topArtistAvatars = topAvatars
+        val genreStats = genreGroups.entries
+            .sortedWith(
+                compareByDescending<Map.Entry<String, List<ListeningEvent>>> { entry ->
+                    entry.value.sumOf { max(it.listenedMs, 0L) }
+                }.thenByDescending { it.value.size }
             )
-        }.sortedWith(compareByDescending<GenreStat> { it.listenedMinutes }.thenByDescending { it.playCount })
+            .map { (genreName, group) ->
+                val genreMs = group.sumOf { max(it.listenedMs, 0L) }
+                val topAvatars = group
+                    .filterNot { isUnknownArtist(it.primaryArtist) }
+                    .groupBy { canonicalArtistKey(it.primaryArtist) }
+                    .filterKeys { it.isNotBlank() }
+                    .values
+                    .sortedWith(artistGroupComparator)
+                    .mapNotNull { g -> bestImageUrl(g.map { it.artistImageUrl } + g.map { it.coverUrl }) }
+                    .filter { it.startsWith("http", ignoreCase = true) }
+                    .distinct()
+                    .take(3)
+                GenreStat(
+                    genre = genreName,
+                    playCount = group.size,
+                    listenedMinutes = (genreMs / 60_000.0).roundToInt(),
+                    sharePercent = ((genreMs * 100.0) / totalArtistMs).roundToInt().coerceIn(0, 100),
+                    colorHex = GenreMapper.colorForGenre(genreName),
+                    topArtistAvatars = topAvatars
+                )
+            }
 
         // Hourly, Weekday, Monthly, and Daily distributions
         val hourlyMs = LongArray(24)
@@ -283,7 +375,7 @@ object StatsCalculator {
             .entries
             .map { (year, group) ->
                 val yMs = group.sumOf { max(it.listenedMs, 0L) }
-                val topGroup = group.groupBy { trackKey(it) }.values.maxByOrNull { it.size }.orEmpty()
+                val topGroup = group.groupBy { trackKey(it) }.values.maxWithOrNull(trackGroupComparator).orEmpty()
                 val rep = topGroup.firstOrNull() ?: group.first()
                 ReleaseYearStat(
                     year = year,
@@ -386,8 +478,13 @@ object StatsCalculator {
         val periodEvents = filterByPeriod(allEvents, filter, zoneId)
         val periodTotalMs = max(1L, periodEvents.sumOf { max(it.listenedMs, 0L) })
 
+        val targetKey = canonicalArtistKey(artistName)
+
         fun matchesArtist(e: ListeningEvent): Boolean {
-            return e.primaryArtist.equals(artistName, ignoreCase = true) ||
+            return (targetKey.isNotBlank() &&
+                (canonicalArtistKey(e.primaryArtist) == targetKey ||
+                    canonicalArtistKey(e.artistsDisplay) == targetKey)) ||
+                e.primaryArtist.equals(artistName, ignoreCase = true) ||
                 e.artistsDisplay.equals(artistName, ignoreCase = true)
         }
 
@@ -395,12 +492,11 @@ object StatsCalculator {
         val source = if (inPeriod.isNotEmpty()) inPeriod else allEvents.filter(::matchesArtist)
 
         val periodRank = periodEvents
-            .groupBy { it.primaryArtist.lowercase(Locale.ROOT) }
+            .filterNot { isUnknownArtist(it.primaryArtist) }
+            .groupBy { canonicalArtistKey(it.primaryArtist) }
+            .filterKeys { it.isNotBlank() }
             .values
-            .sortedWith(
-                compareByDescending<List<ListeningEvent>> { it.size }
-                    .thenByDescending { group -> group.sumOf { max(it.listenedMs, 0L) } }
-            )
+            .sortedWith(artistGroupComparator)
             .indexOfFirst { group -> group.any(::matchesArtist) }
             .takeIf { it >= 0 }
             ?.plus(1)
@@ -418,12 +514,14 @@ object StatsCalculator {
         }
 
         val totalMs = source.sumOf { max(it.listenedMs, 0L) }
-        val tracks = source.groupBy { trackKey(it) }.values.map { group ->
-            buildTrackStat(group, zoneId)
-        }.sortedWith(compareByDescending<TrackStat> { it.playCount }.thenByDescending { it.listenedMinutes })
+        val tracks = source.groupBy { trackKey(it) }.values
+            .sortedWith(trackGroupComparator)
+            .map { group -> buildTrackStat(group, zoneId) }
 
-        val displayArtist = source.groupingBy { it.primaryArtist }.eachCount()
-            .maxByOrNull { it.value }?.key ?: artistName
+        val displayArtist = pickBestDisplayName(
+            source.map { TelegramMetadataCleaner.extractPrimaryArtist(it.primaryArtist) },
+            artistName
+        )
         val imageUrl = bestImageUrl(source.map { it.artistImageUrl } + source.map { it.coverUrl })
         val genres = source.map { it.genre }
             .filter { it.isNotBlank() && it != GenreMapper.DEFAULT_TG_GENRE }
@@ -484,25 +582,32 @@ object StatsCalculator {
         val genreTotalMs = source.sumOf { max(it.listenedMs, 0L) }
         val denom = max(1L, genreTotalMs)
 
-        val artists = source.groupBy { it.primaryArtist.lowercase(Locale.ROOT) }.values.map { group ->
-            val displayName = group.groupingBy { it.primaryArtist }.eachCount()
-                .maxByOrNull { it.value }?.key ?: group.first().primaryArtist
-            val aMs = group.sumOf { max(it.listenedMs, 0L) }
-            val topTrack = group.groupingBy { it.title }.eachCount()
-                .maxByOrNull { it.value }?.key ?: group.first().title
-            ArtistStat(
-                artistName = displayName,
-                playCount = group.size,
-                listenedMinutes = (aMs / 60_000.0).roundToInt(),
-                sharePercent = ((aMs * 100.0) / denom).roundToInt().coerceIn(0, 100),
-                topTrackTitle = topTrack,
-                imageUrl = bestImageUrl(group.map { it.artistImageUrl } + group.map { it.coverUrl })
-            )
-        }.sortedWith(compareByDescending<ArtistStat> { it.listenedMinutes }.thenByDescending { it.playCount })
+        val artists = source
+            .filterNot { isUnknownArtist(it.primaryArtist) }
+            .groupBy { canonicalArtistKey(it.primaryArtist) }
+            .filterKeys { it.isNotBlank() }
+            .values
+            .sortedWith(artistGroupComparator)
+            .map { group ->
+                val displayName = pickBestDisplayName(
+                    group.map { TelegramMetadataCleaner.extractPrimaryArtist(it.primaryArtist) },
+                    group.first().primaryArtist
+                )
+                val aMs = group.sumOf { max(it.listenedMs, 0L) }
+                val topTrack = pickTopTrackTitle(group)
+                ArtistStat(
+                    artistName = displayName,
+                    playCount = group.size,
+                    listenedMinutes = (aMs / 60_000.0).roundToInt(),
+                    sharePercent = ((aMs * 100.0) / denom).roundToInt().coerceIn(0, 100),
+                    topTrackTitle = topTrack,
+                    imageUrl = bestImageUrl(group.map { it.artistImageUrl } + group.map { it.coverUrl })
+                )
+            }
 
-        val tracks = source.groupBy { trackKey(it) }.values.map { group ->
-            buildTrackStat(group, zoneId).copy(genre = genreName)
-        }.sortedWith(compareByDescending<TrackStat> { it.playCount }.thenByDescending { it.listenedMinutes })
+        val tracks = source.groupBy { trackKey(it) }.values
+            .sortedWith(trackGroupComparator)
+            .map { group -> buildTrackStat(group, zoneId).copy(genre = genreName) }
 
         return GenreDetailReport(
             genre = genreName,
@@ -528,10 +633,18 @@ object StatsCalculator {
     ): TrackDetailReport {
         val primaryTarget = TelegramMetadataCleaner.extractPrimaryArtist(artistName)
         val periodEvents = filterByPeriod(allEvents, filter, zoneId)
+        val targetTitleKey = canonicalTitleKey(title)
+        val targetPrimaryKey = canonicalArtistKey(primaryTarget)
+        val targetFullArtistKey = canonicalArtistKey(artistName)
 
         fun matchesExact(e: ListeningEvent): Boolean {
-            if (!e.title.trim().equals(title.trim(), ignoreCase = true)) return false
-            return e.primaryArtist.equals(primaryTarget, ignoreCase = true) ||
+            if (canonicalTitleKey(e.title) != targetTitleKey) return false
+            val ePrimaryKey = canonicalArtistKey(e.primaryArtist)
+            val eDisplayKey = canonicalArtistKey(e.artistsDisplay)
+            return ePrimaryKey == targetPrimaryKey ||
+                eDisplayKey == targetFullArtistKey ||
+                ePrimaryKey == targetFullArtistKey ||
+                e.primaryArtist.equals(primaryTarget, ignoreCase = true) ||
                 e.artistsDisplay.equals(artistName.trim(), ignoreCase = true) ||
                 e.primaryArtist.equals(artistName.trim(), ignoreCase = true)
         }
@@ -541,16 +654,13 @@ object StatsCalculator {
         val source = when {
             inPeriodExact.isNotEmpty() -> inPeriodExact
             allExact.isNotEmpty() -> allExact
-            else -> allEvents.filter { it.title.trim().equals(title.trim(), ignoreCase = true) }
+            else -> allEvents.filter { canonicalTitleKey(it.title) == targetTitleKey }
         }
 
         val periodRank = periodEvents
             .groupBy { trackKey(it) }
             .values
-            .sortedWith(
-                compareByDescending<List<ListeningEvent>> { it.size }
-                    .thenByDescending { g -> g.sumOf { max(it.listenedMs, 0L) } }
-            )
+            .sortedWith(trackGroupComparator)
             .indexOfFirst { g -> g.any(::matchesExact) }
             .takeIf { it >= 0 }
             ?.plus(1)
@@ -637,9 +747,11 @@ object StatsCalculator {
         val bestGenre = group.map { it.genre }
             .firstOrNull { it.isNotBlank() && it != GenreMapper.DEFAULT_TG_GENRE }
             ?: rep.genre.ifBlank { GenreMapper.DEFAULT_TG_GENRE }
+        val bestTitle = pickBestDisplayName(group.map { it.title }, rep.title)
+        val bestArtistsDisplay = pickBestDisplayName(group.map { it.artistsDisplay }, rep.artistsDisplay)
         return TrackStat(
-            title = rep.title,
-            artistName = rep.artistsDisplay,
+            title = bestTitle,
+            artistName = bestArtistsDisplay,
             genre = bestGenre,
             playCount = group.size,
             listenedMinutes = (trackMs / 60_000.0).roundToInt(),
@@ -794,8 +906,9 @@ object StatsCalculator {
             PeriodFilter.AllTime -> return uniqueArtistKeys.size
         }
         val priorArtists = allEvents
-            .filter { it.playedAtEpochMs < periodStartEpoch }
-            .map { it.primaryArtist.lowercase(Locale.ROOT) }
+            .filter { it.playedAtEpochMs < periodStartEpoch && !isUnknownArtist(it.primaryArtist) }
+            .map { canonicalArtistKey(it.primaryArtist) }
+            .filter { it.isNotBlank() }
             .toSet()
         return uniqueArtistKeys.count { it !in priorArtists }
     }
@@ -887,7 +1000,7 @@ object StatsCalculator {
     }
 
     private fun trackKey(event: ListeningEvent): String {
-        return "${event.primaryArtist.trim().lowercase(Locale.ROOT)}::${event.title.trim().lowercase(Locale.ROOT)}"
+        return "${canonicalArtistKey(event.primaryArtist)}::${canonicalTitleKey(event.title)}"
     }
 
     internal fun computeLongestStreak(dates: Set<LocalDate>): Int {
