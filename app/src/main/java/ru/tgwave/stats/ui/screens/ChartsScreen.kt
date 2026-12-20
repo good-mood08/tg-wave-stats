@@ -110,7 +110,7 @@ fun ChartsScreen(
     var artistScope by remember { mutableStateOf(ArtistListScope.TOP) }
     var artistSort by remember { mutableStateOf(ArtistSortMode.TIME) }
     var artistQuery by remember { mutableStateOf("") }
-    var yearsAscending by remember { mutableStateOf(true) }
+    var yearsAscending by remember { mutableStateOf(false) }
     val today = remember { LocalDate.now() }
     val report = state.report
 

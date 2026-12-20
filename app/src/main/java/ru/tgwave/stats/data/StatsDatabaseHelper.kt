@@ -10,6 +10,7 @@ import ru.tgwave.stats.domain.TelegramMetadataCleaner
 import ru.tgwave.stats.domain.YearMonthKey
 import java.time.Instant
 import java.time.ZoneId
+import java.util.Locale
 
 data class EnrichmentRecord(
     val lookupKey: String,
@@ -292,6 +293,37 @@ class StatsDatabaseHelper(context: Context) : SQLiteOpenHelper(
             ?: candidates.firstOrNull()
     }
 
+    private fun normForMatch(s: String): String =
+        s.trim().lowercase(Locale.ROOT).replace('ё', 'е')
+
+    private fun findMatchingEventIds(
+        db: SQLiteDatabase,
+        artist: String,
+        title: String,
+        onlyNonManual: Boolean
+    ): List<Long> {
+        val targetArtist = normForMatch(artist)
+        val targetTitle = normForMatch(title)
+        val sql = if (onlyNonManual) {
+            "SELECT id, primary_artist, artists_display, title FROM $TABLE_EVENTS WHERE manual_override = 0"
+        } else {
+            "SELECT id, primary_artist, artists_display, title FROM $TABLE_EVENTS"
+        }
+        val ids = mutableListOf<Long>()
+        db.rawQuery(sql, null).use { c ->
+            while (c.moveToNext()) {
+                val id = c.getLong(0)
+                val rowPrimary = normForMatch(c.getString(1).orEmpty())
+                val rowDisplay = normForMatch(c.getString(2).orEmpty())
+                val rowTitle = normForMatch(c.getString(3).orEmpty())
+                if (rowTitle == targetTitle && (rowPrimary == targetArtist || rowDisplay == targetArtist)) {
+                    ids.add(id)
+                }
+            }
+        }
+        return ids
+    }
+
     fun updateEventsEnrichment(
         primaryArtist: String,
         title: String,
@@ -302,9 +334,18 @@ class StatsDatabaseHelper(context: Context) : SQLiteOpenHelper(
         canonicalTitle: String? = null,
         releaseYear: Int? = null,
         bpm: Int? = null,
-        forceCanonicalUpdate: Boolean = false
+        forceCanonicalUpdate: Boolean = false,
+        allowManualOverrideRefresh: Boolean = false
     ) {
         val db = writableDatabase
+        val matchedIds = findMatchingEventIds(
+            db = db,
+            artist = primaryArtist,
+            title = title,
+            onlyNonManual = !allowManualOverrideRefresh
+        )
+        if (matchedIds.isEmpty()) return
+
         val shouldApplyCanonical = (primaryArtist == "Неизвестный артист" || forceCanonicalUpdate) &&
             !canonicalArtist.isNullOrBlank() &&
             (!canonicalTitle.isNullOrBlank() || primaryArtist == "Неизвестный артист")
@@ -342,18 +383,14 @@ class StatsDatabaseHelper(context: Context) : SQLiteOpenHelper(
                 put("title", canonicalTitle)
             }
         }
-        db.update(
-            TABLE_EVENTS,
-            values,
-            "manual_override = 0 AND LOWER(primary_artist) = LOWER(?) AND LOWER(title) = LOWER(?)",
-            arrayOf(primaryArtist, title)
-        )
+        val idList = matchedIds.joinToString(",")
+        db.update(TABLE_EVENTS, values, "id IN ($idList)", null)
 
         val fallbackImg = artistImageUrl?.takeIf { it.startsWith("http", ignoreCase = true) }
         if (coverUrl.isNullOrBlank() && fallbackImg != null) {
             db.execSQL(
-                "UPDATE $TABLE_EVENTS SET cover_url = ? WHERE manual_override = 0 AND (cover_url IS NULL OR cover_url LIKE 'file:%') AND LOWER(primary_artist) = LOWER(?) AND LOWER(title) = LOWER(?)",
-                arrayOf(fallbackImg, resolvedPrimary ?: primaryArtist, canonicalTitle ?: title)
+                "UPDATE $TABLE_EVENTS SET cover_url = ? WHERE id IN ($idList) AND (cover_url IS NULL OR cover_url LIKE 'file:%')",
+                arrayOf(fallbackImg)
             )
         }
     }
@@ -373,6 +410,12 @@ class StatsDatabaseHelper(context: Context) : SQLiteOpenHelper(
         val cleanArtist = newArtist.trim()
         val cleanTitle = newTitle.trim()
         val newPrimary = TelegramMetadataCleaner.extractPrimaryArtist(cleanArtist)
+        val matchedIds = findMatchingEventIds(
+            db = db,
+            artist = oldPrimaryArtist,
+            title = oldTitle,
+            onlyNonManual = false
+        )
         val values = ContentValues().apply {
             put("primary_artist", newPrimary)
             put("artists_display", cleanArtist)
@@ -388,27 +431,41 @@ class StatsDatabaseHelper(context: Context) : SQLiteOpenHelper(
             if (bpm != null) put("bpm", bpm)
             put("manual_override", 1)
         }
-        db.update(
-            TABLE_EVENTS,
-            values,
-            "(LOWER(primary_artist) = LOWER(?) OR LOWER(artists_display) = LOWER(?)) AND LOWER(title) = LOWER(?)",
-            arrayOf(oldPrimaryArtist, oldPrimaryArtist, oldTitle)
+        if (matchedIds.isNotEmpty()) {
+            val idList = matchedIds.joinToString(",")
+            db.update(TABLE_EVENTS, values, "id IN ($idList)", null)
+        }
+        val newLookupKey = "${newPrimary.lowercase(Locale.ROOT)}::${cleanTitle.lowercase(Locale.ROOT)}"
+        val oldLookupKey = "${oldPrimaryArtist.trim().lowercase(Locale.ROOT)}::${oldTitle.trim().lowercase(Locale.ROOT)}"
+        val record = EnrichmentRecord(
+            lookupKey = newLookupKey,
+            canonicalArtist = cleanArtist,
+            canonicalTitle = cleanTitle,
+            genre = newGenre.trim().ifBlank { GenreMapper.DEFAULT_TG_GENRE },
+            coverUrl = coverUrl,
+            artistImageUrl = artistImageUrl,
+            releaseYear = newReleaseYear?.takeIf { it in 1900..2035 },
+            bpm = bpm,
+            isVerified = true,
+            updatedAt = System.currentTimeMillis()
         )
-        val lookupKey = "${newPrimary.lowercase()}::${cleanTitle.lowercase()}"
-        putCachedEnrichment(
-            EnrichmentRecord(
-                lookupKey = lookupKey,
-                canonicalArtist = cleanArtist,
-                canonicalTitle = cleanTitle,
-                genre = newGenre.trim().ifBlank { GenreMapper.DEFAULT_TG_GENRE },
-                coverUrl = coverUrl,
-                artistImageUrl = artistImageUrl,
-                releaseYear = newReleaseYear?.takeIf { it in 1900..2035 },
-                bpm = bpm,
-                isVerified = true,
-                updatedAt = System.currentTimeMillis()
-            )
+        putCachedEnrichment(record)
+        if (oldLookupKey != newLookupKey) {
+            putCachedEnrichment(record.copy(lookupKey = oldLookupKey))
+        }
+    }
+
+    fun markTrackAsVerified(primaryArtist: String, title: String) {
+        val db = writableDatabase
+        val matchedIds = findMatchingEventIds(
+            db = db,
+            artist = primaryArtist,
+            title = title,
+            onlyNonManual = false
         )
+        if (matchedIds.isEmpty()) return
+        val values = ContentValues().apply { put("manual_override", 1) }
+        db.update(TABLE_EVENTS, values, "id IN (${matchedIds.joinToString(",")})", null)
     }
 
     fun getAllEvents(limit: Int? = null): List<ListeningEvent> {

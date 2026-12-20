@@ -260,26 +260,90 @@ class StatsRepository private constructor(context: Context) {
     suspend fun applyBatchAiResolution(
         pool: List<UnresolvedTrackItem>,
         rawResponse: String
-    ): Pair<Int, Int> {
+    ): Triple<Int, Int, Int> {
         val parsed = BatchAiPromptHelper.parseResponse(rawResponse)
-        if (parsed.isEmpty()) return 0 to 0
+        if (parsed.isEmpty()) return Triple(0, 0, pool.size)
+        val toEnrich = mutableListOf<Pair<String, String>>()
         var applied = 0
         for (item in parsed) {
             if (item.id !in 1..pool.size) continue
             val src = pool[item.id - 1]
             val bestGenre = GenreMapper.pickBestGenre(listOf(item.genre), item.artist, item.title)
-            applyManualTrackOverride(
+            db.applyManualTrackOverride(
                 oldPrimaryArtist = src.primaryArtist,
                 oldTitle = src.title,
                 newArtist = item.artist,
                 newTitle = item.title,
                 newGenre = bestGenre,
                 newReleaseYear = item.releaseYear,
-                fetchCatalogArtwork = true
+                coverUrl = null,
+                artistImageUrl = null,
+                bpm = null
             )
+            toEnrich.add(item.artist to item.title)
             applied++
         }
-        return applied to parsed.size
+        if (applied > 0) {
+            notifyChanged()
+            scope.launch {
+                var enrichedAny = false
+                for ((newArtist, newTitle) in toEnrich) {
+                    val found = runCatching {
+                        enricher.lookupByExactArtistAndTitle(newArtist, newTitle)
+                    }.getOrNull() ?: continue
+                    if (found.wasOffline) break
+                    if (!found.coverUrl.isNullOrBlank() || !found.artistImageUrl.isNullOrBlank() || found.bpm != null || found.releaseYear != null) {
+                        db.updateEventsEnrichment(
+                            primaryArtist = ru.tgwave.stats.domain.TelegramMetadataCleaner.extractPrimaryArtist(newArtist),
+                            title = newTitle,
+                            genre = found.genre,
+                            coverUrl = found.coverUrl,
+                            artistImageUrl = found.artistImageUrl,
+                            canonicalArtist = null,
+                            canonicalTitle = null,
+                            releaseYear = found.releaseYear,
+                            bpm = found.bpm,
+                            forceCanonicalUpdate = false,
+                            allowManualOverrideRefresh = true
+                        )
+                        enrichedAny = true
+                    }
+                }
+                if (enrichedAny) notifyChanged()
+            }
+        }
+        return Triple(applied, parsed.size, pool.size)
+    }
+
+    suspend fun refreshSingleTrack(primaryArtist: String, title: String): EnrichedTrackInfo {
+        val enriched = enricher.enrich(
+            artist = primaryArtist,
+            title = title,
+            forceRefresh = true,
+            allowAiFallback = false
+        )
+        if (!enriched.wasOffline) {
+            db.updateEventsEnrichment(
+                primaryArtist = primaryArtist,
+                title = title,
+                genre = enriched.genre,
+                coverUrl = enriched.coverUrl,
+                artistImageUrl = enriched.artistImageUrl,
+                canonicalArtist = enriched.canonicalArtist,
+                canonicalTitle = enriched.canonicalTitle,
+                releaseYear = enriched.releaseYear,
+                bpm = enriched.bpm,
+                forceCanonicalUpdate = enriched.isVerified || primaryArtist == "Неизвестный артист",
+                allowManualOverrideRefresh = true
+            )
+            notifyChanged()
+        }
+        return enriched
+    }
+
+    fun dismissUnresolvedTrack(primaryArtist: String, title: String) {
+        db.markTrackAsVerified(primaryArtist, title)
+        notifyChanged()
     }
 
     suspend fun applyManualTrackOverride(

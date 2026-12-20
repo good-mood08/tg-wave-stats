@@ -71,6 +71,8 @@ fun SettingsScreen(
     onRequestAudioPermission: () -> Unit,
     onUpdateAiSettings: (AiSettings) -> Unit = {},
     onApplyBatchAiResponse: (String) -> Unit = {},
+    onSnapshotUnresolvedPool: (List<UnresolvedTrackItem>) -> Unit = {},
+    onDismissUnresolvedTrack: (String, String) -> Unit = { _, _ -> },
     onRebindService: () -> Unit,
     onRefreshEnrichments: () -> Unit,
     onExportCsv: () -> Unit,
@@ -419,6 +421,8 @@ fun SettingsScreen(
                 isBusy = state.isBusy,
                 expanded = poolExpanded,
                 onToggleExpanded = { poolExpanded = !poolExpanded },
+                onSnapshotPool = onSnapshotUnresolvedPool,
+                onDismissTrack = onDismissUnresolvedTrack,
                 onApplyResponse = onApplyBatchAiResponse
             )
         }
@@ -619,6 +623,8 @@ private fun UnresolvedPoolCard(
     isBusy: Boolean,
     expanded: Boolean,
     onToggleExpanded: () -> Unit,
+    onSnapshotPool: (List<UnresolvedTrackItem>) -> Unit,
+    onDismissTrack: (String, String) -> Unit,
     onApplyResponse: (String) -> Unit
 ) {
     val ctx = LocalContext.current
@@ -744,6 +750,21 @@ private fun UnresolvedPoolCard(
                             fontSize = 11.sp,
                             fontWeight = FontWeight.SemiBold
                         )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50))
+                                .background(Color.White.copy(alpha = 0.08f))
+                                .clickable { onDismissTrack(item.primaryArtist, item.title) }
+                                .padding(horizontal = 7.dp, vertical = 2.dp)
+                        ) {
+                            Text(
+                                text = "✓",
+                                color = YandexColors.TextSecondary,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
                     }
                 }
                 if (items.size > 5) {
@@ -758,6 +779,7 @@ private fun UnresolvedPoolCard(
 
             Button(
                 onClick = {
+                    onSnapshotPool(items)
                     val prompt = BatchAiPromptHelper.buildPrompt(items)
                     val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
                     cm?.setPrimaryClip(ClipData.newPlainText("TG Волна — промпт", prompt))

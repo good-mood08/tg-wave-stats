@@ -275,6 +275,8 @@ class MainActivity : ComponentActivity() {
                                     onRequestAudioPermission = requestAudioPermission,
                                     onUpdateAiSettings = viewModel::updateAiSettings,
                                     onApplyBatchAiResponse = viewModel::applyBatchAiResponse,
+                                    onSnapshotUnresolvedPool = viewModel::snapshotUnresolvedPool,
+                                    onDismissUnresolvedTrack = viewModel::dismissUnresolvedTrack,
                                     onRebindService = viewModel::rebindListenerService,
                                     onRefreshEnrichments = viewModel::refreshEnrichments,
                                     onExportCsv = { viewModel.exportCsv(this@MainActivity) },
@@ -327,6 +329,8 @@ class MainActivity : ComponentActivity() {
                             onSaveManualEdit = { oldPrimary, oldTitle, newArtist, newTitle, newGenre, newYear ->
                                 viewModel.saveManualTrackEdit(oldPrimary, oldTitle, newArtist, newTitle, newGenre, newYear)
                             },
+                            isBusy = state.isBusy,
+                            onRefreshTrackInfo = viewModel::refreshSingleTrack,
                             onBack = viewModel::popDetail,
                             onOpenArtist = viewModel::openArtist,
                             onOpenGenre = viewModel::openGenre

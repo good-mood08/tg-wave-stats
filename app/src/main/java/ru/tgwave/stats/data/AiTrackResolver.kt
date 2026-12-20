@@ -134,18 +134,43 @@ object BatchAiPromptHelper {
         }.joinToString("\n")
         return """
             Помоги распознать треки из Telegram (формат строки: id | текущий_артист | текущее_название).
-            Для каждого трека, в котором ты уверен:
+            Ответь по КАЖДОМУ треку, где можно определить или разделить артиста и название:
             1) Если артист и название склеены в одном поле — раздели их.
             2) Верни официальное имя артиста и название трека (не кавер, не караоке, не ремастер).
-            3) Укажи год САМОГО ПЕРВОГО оригинального релиза (или null, если не уверен).
+            3) Укажи год САМОГО ПЕРВОГО оригинального релиза (если не уверен в годе — поставь null, но сам трек НЕ пропускай).
             4) Выбери ровно один жанр из списка: $allowedGenres.
-            Если трек не уверенно распознаётся или это редкий/локальный файл — просто пропусти его.
+            Пропускай трек только если вообще невозможно понять ни артиста, ни название.
 
             Верни ТОЛЬКО JSON-массив без лишнего текста, например:
             [{"id":1,"artist":"Кино","title":"Группа крови","year":1988,"genre":"Рок"}]
 
             Список треков:
             $listBlock
+        """.trimIndent()
+    }
+
+    fun buildSingleTrackPrompt(
+        artist: String,
+        title: String,
+        lyricsSnippet: String? = null
+    ): String {
+        val allowedGenres = GenreMapper.allBaseGenres.joinToString(", ")
+        val snippetBlock = lyricsSnippet?.trim()?.takeIf { it.isNotBlank() }?.let {
+            "\nСтрочка из текста: $it"
+        }.orEmpty()
+        return """
+            Помоги точно распознать этот трек из Telegram:
+            Текущий артист: $artist
+            Текущее название: $title$snippetBlock
+
+            Задачи:
+            1) Если артист и название склеены в одном поле — раздели их.
+            2) Верни официальное имя артиста и название оригинала (не кавер, не караоке, не ремастер).
+            3) Укажи год САМОГО ПЕРВОГО оригинального релиза (или null, если не уверен).
+            4) Выбери ровно один жанр из списка: $allowedGenres.
+
+            Верни ТОЛЬКО один JSON-объект без лишнего текста, например:
+            {"artist":"Кино","title":"Группа крови","year":1988,"genre":"Рок"}
         """.trimIndent()
     }
 
@@ -173,16 +198,14 @@ object BatchAiPromptHelper {
             val result = mutableListOf<BatchResolvedTrack>()
             for (i in 0 until arr.length()) {
                 val obj = arr.optJSONObject(i) ?: continue
-                val id = obj.optInt("id", -1)
+                val id = obj.optInt("id", -1).takeIf { it > 0 }
+                    ?: Regex("\\d+").find(obj.optString("id", ""))?.value?.toIntOrNull()
+                    ?: -1
                 val artist = obj.optString("artist", "").trim()
                 val title = obj.optString("title", "").trim()
                 if (id <= 0 || artist.isBlank() || title.isBlank()) continue
                 if (artist.equals("Неизвестный артист", ignoreCase = true)) continue
-                val year = if (!obj.isNull("year")) {
-                    obj.optInt("year", 0).takeIf { it in 1950..2030 }
-                } else {
-                    null
-                }
+                val year = parseResilientYear(obj)
                 val rawGenre = if (!obj.isNull("genre")) obj.optString("genre", "").trim() else ""
                 result.add(
                     BatchResolvedTrack(
@@ -198,6 +221,56 @@ object BatchAiPromptHelper {
         } catch (_: Throwable) {
             emptyList()
         }
+    }
+
+    fun parseSingleResponse(raw: String): BatchResolvedTrack? {
+        return try {
+            var cleaned = raw.trim()
+            cleaned = cleaned.replace(Regex("```(?:json|JSON)?"), "").replace("```", "").trim()
+            val obj = run {
+                val arrStart = cleaned.indexOf('[')
+                val arrEnd = cleaned.lastIndexOf(']')
+                val objStart = cleaned.indexOf('{')
+                val objEnd = cleaned.lastIndexOf('}')
+                when {
+                    arrStart >= 0 && arrEnd > arrStart && (objStart < 0 || arrStart < objStart) -> {
+                        val noComma = cleaned.substring(arrStart, arrEnd + 1).replace(Regex(",\\s*([}\\]])"), "$1")
+                        JSONArray(noComma).optJSONObject(0)
+                    }
+                    objStart >= 0 && objEnd > objStart -> {
+                        val noComma = cleaned.substring(objStart, objEnd + 1).replace(Regex(",\\s*([}\\]])"), "$1")
+                        JSONObject(noComma)
+                    }
+                    else -> null
+                }
+            } ?: return null
+
+            val artist = obj.optString("artist", "").trim()
+            val title = obj.optString("title", "").trim()
+            if (artist.isBlank() || title.isBlank()) return null
+            if (artist.equals("Неизвестный артист", ignoreCase = true)) return null
+            val year = parseResilientYear(obj)
+            val rawGenre = if (!obj.isNull("genre")) obj.optString("genre", "").trim() else ""
+            BatchResolvedTrack(
+                id = 1,
+                artist = artist,
+                title = title,
+                releaseYear = year,
+                genre = rawGenre.takeIf { it.isNotBlank() }
+            )
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    private fun parseResilientYear(obj: JSONObject): Int? {
+        if (obj.isNull("year")) return null
+        val direct = obj.optInt("year", 0)
+        if (direct in 1950..2030) return direct
+        return Regex("(19\\d{2}|20\\d{2})")
+            .find(obj.optString("year", ""))
+            ?.value?.toIntOrNull()
+            ?.takeIf { it in 1950..2030 }
     }
 }
 

@@ -1,5 +1,6 @@
 package ru.tgwave.stats.share
 
+import android.content.ClipData
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
@@ -11,6 +12,7 @@ import android.graphics.Path
 import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.Typeface
+import android.os.Build
 import android.text.Layout
 import android.text.StaticLayout
 import android.text.TextPaint
@@ -31,35 +33,45 @@ object LyricQuoteExporter {
         directBitmap: Bitmap?,
         lines: List<String>
     ) {
-        val file = withContext(Dispatchers.IO) {
-            val bmp = renderQuoteBitmap(
-                context = context,
-                title = title,
-                artist = artist,
-                coverUrl = coverUrl,
-                directBitmap = directBitmap,
-                lines = lines.take(5)
-            )
-            val outFile = File(context.cacheDir, "shared_quote.png")
-            FileOutputStream(outFile).use { out ->
-                bmp.compress(Bitmap.CompressFormat.PNG, 95, out)
+        val safeLines = lines.map { it.trim() }.filter { it.isNotBlank() }.ifEmpty { listOf(title) }
+        val file = runCatching {
+            withContext(Dispatchers.IO) {
+                val bmp = renderQuoteBitmap(
+                    context = context,
+                    title = title,
+                    artist = artist,
+                    coverUrl = coverUrl,
+                    directBitmap = directBitmap,
+                    lines = safeLines.take(5)
+                )
+                val outDir = File(context.cacheDir, "shared_reports").apply { mkdirs() }
+                val outFile = File(outDir, "shared_quote.png")
+                FileOutputStream(outFile).use { out ->
+                    bmp.compress(Bitmap.CompressFormat.PNG, 95, out)
+                }
+                bmp.recycle()
+                outFile
             }
-            bmp.recycle()
-            outFile
-        }
+        }.getOrNull() ?: return
 
-        val uri = FileProvider.getUriForFile(
-            context,
-            "${context.packageName}.fileprovider",
-            file
-        )
-        val shareIntent = Intent(Intent.ACTION_SEND).apply {
-            type = "image/png"
-            putExtra(Intent.EXTRA_STREAM, uri)
-            putExtra(Intent.EXTRA_TEXT, "«${lines.joinToString(" / ")}» — $artist, $title")
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        runCatching {
+            val uri = FileProvider.getUriForFile(
+                context,
+                "${context.packageName}.fileprovider",
+                file
+            )
+            val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                type = "image/png"
+                putExtra(Intent.EXTRA_STREAM, uri)
+                putExtra(Intent.EXTRA_TEXT, "«${safeLines.joinToString(" / ")}» — $artist, $title")
+                clipData = ClipData.newRawUri("quote", uri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            val chooser = Intent.createChooser(shareIntent, "Поделиться цитатой").apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(chooser)
         }
-        context.startActivity(Intent.createChooser(shareIntent, "Поделиться цитатой"))
     }
 
     private fun renderQuoteBitmap(
@@ -75,7 +87,14 @@ object LyricQuoteExporter {
         val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bmp)
 
-        val coverBmp = loadCachedBitmapSync(context.cacheDir, coverUrl) ?: directBitmap
+        val rawCover = runCatching { loadCachedBitmapSync(context.cacheDir, coverUrl) }.getOrNull() ?: directBitmap
+        val coverBmp = rawCover?.takeIf { !it.isRecycled }?.let { bmpCandidate ->
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && bmpCandidate.config == Bitmap.Config.HARDWARE) {
+                runCatching { bmpCandidate.copy(Bitmap.Config.ARGB_8888, false) }.getOrNull()
+            } else {
+                bmpCandidate
+            }
+        }
 
         // Ambient tinted background derived from cover
         val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {

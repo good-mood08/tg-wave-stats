@@ -64,12 +64,16 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import androidx.compose.ui.platform.LocalContext
 import java.net.URLEncoder
 import kotlinx.coroutines.launch
 import ru.tgwave.stats.data.AiResolvedTrack
+import ru.tgwave.stats.data.BatchAiPromptHelper
 import ru.tgwave.stats.data.LyricsSearchHit
 import ru.tgwave.stats.domain.GenreMapper
 import ru.tgwave.stats.domain.LiveNowPlaying
@@ -106,6 +110,8 @@ fun TrackDetailScreen(
     onSearchByLyrics: suspend (String) -> List<LyricsSearchHit>,
     onIdentifyWithAi: suspend (String, String, String?) -> AiResolvedTrack?,
     onSaveManualEdit: (oldPrimary: String, oldTitle: String, newArtist: String, newTitle: String, newGenre: String, newYear: Int?) -> Unit,
+    isBusy: Boolean = false,
+    onRefreshTrackInfo: (primaryArtist: String, title: String) -> Unit = { _, _ -> },
     onBack: () -> Unit,
     onOpenArtist: (String) -> Unit,
     onOpenGenre: (String) -> Unit
@@ -200,20 +206,50 @@ fun TrackDetailScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .size(40.dp)
-                                .clip(CircleShape)
-                                .background(Color.Black.copy(alpha = 0.48f))
-                                .clickable(onClick = onBack),
-                            contentAlignment = Alignment.Center
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Icon(
-                                imageVector = AppIcons.Back,
-                                contentDescription = "Назад",
-                                tint = Color.White,
-                                modifier = Modifier.size(20.dp)
-                            )
+                            Box(
+                                modifier = Modifier
+                                    .size(40.dp)
+                                    .clip(CircleShape)
+                                    .background(Color.Black.copy(alpha = 0.48f))
+                                    .clickable(onClick = onBack),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = AppIcons.Back,
+                                    contentDescription = "Назад",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .size(40.dp)
+                                    .clip(CircleShape)
+                                    .background(Color.Black.copy(alpha = 0.48f))
+                                    .clickable(enabled = !isBusy) {
+                                        onRefreshTrackInfo(detail.primaryArtist, detail.title)
+                                    },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                if (isBusy) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(16.dp),
+                                        strokeWidth = 2.dp,
+                                        color = YandexColors.Yellow
+                                    )
+                                } else {
+                                    Text(
+                                        text = "↻",
+                                        color = YandexColors.Yellow,
+                                        fontSize = 18.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
                         }
 
                         Row(
@@ -594,21 +630,45 @@ fun TrackDetailScreen(
             }
         }
 
-        // Low-priority secondary action tucked neatly at the bottom
+        // Secondary actions: refresh catalog info or manually refine track
         item {
-            Box(
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(top = 4.dp, bottom = 12.dp),
-                contentAlignment = Alignment.Center
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                TextButton(onClick = { showEditDialog = true }) {
-                    Text(
-                        text = "Неверное название или год? Уточнить трек",
-                        color = YandexColors.TextMuted,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Medium
-                    )
+                Button(
+                    onClick = { onRefreshTrackInfo(detail.primaryArtist, detail.title) },
+                    enabled = !isBusy,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = YandexColors.Surface,
+                        contentColor = YandexColors.Yellow
+                    ),
+                    shape = RoundedCornerShape(50),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    if (isBusy) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(14.dp),
+                            strokeWidth = 2.dp,
+                            color = YandexColors.Yellow
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                    }
+                    Text("↻ Обновить инфу", fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                }
+                Button(
+                    onClick = { showEditDialog = true },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = YandexColors.Surface,
+                        contentColor = YandexColors.TextPrimary
+                    ),
+                    shape = RoundedCornerShape(50),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text("Уточнить трек", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
                 }
             }
         }
@@ -648,6 +708,8 @@ private fun FixTrackDialog(
     var selectedGenre by remember { mutableStateOf(detail.genre.ifBlank { GenreMapper.DEFAULT_TG_GENRE }) }
 
     var snippet by remember { mutableStateOf("") }
+    var aiPromptCopied by remember { mutableStateOf(false) }
+    var aiResponseText by remember { mutableStateOf("") }
     var searching by remember { mutableStateOf(false) }
     var statusNote by remember { mutableStateOf<String?>(null) }
     var hits by remember { mutableStateOf<List<LyricsSearchHit>>(emptyList()) }
@@ -680,7 +742,7 @@ private fun FixTrackDialog(
                         .background(Color.Black.copy(alpha = 0.3f))
                         .padding(3.dp)
                 ) {
-                    DetailViewToggle("По тексту / Google", selected = tabIndex == 0) { tabIndex = 0 }
+                    DetailViewToggle("Спросить у ИИ", selected = tabIndex == 0) { tabIndex = 0 }
                     Spacer(modifier = Modifier.width(4.dp))
                     DetailViewToggle("Вручную", selected = tabIndex == 1) { tabIndex = 1 }
                 }
@@ -695,21 +757,152 @@ private fun FixTrackDialog(
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 if (tabIndex == 0) {
+                    val ctx = LocalContext.current
+                    val googleQuery = remember(detail.artistName, detail.title) {
+                        URLEncoder.encode(
+                            "${detail.artistName.takeUnless { it == "Неизвестный артист" }.orEmpty()} ${detail.title} песня исполнитель год".trim(),
+                            "UTF-8"
+                        )
+                    }
+
                     Text(
-                        text = if (aiEnabled) {
-                            "Кнопка «ИИ» сама подтянет текст песни из LRCLIB и определит оригинал. Можно и вручную вставить строчку:"
-                        } else {
-                            "Вставь строчку из песни (LRCLIB) или проверь трек в Google."
-                        },
+                        text = "Без API-ключа: скопируй промпт, отправь в любой бесплатный чат ИИ и вставь JSON-ответ обратно.",
                         color = YandexColors.TextSecondary,
                         fontSize = 12.sp
+                    )
+
+                    Button(
+                        onClick = {
+                            val prompt = BatchAiPromptHelper.buildSingleTrackPrompt(
+                                artist = detail.artistName,
+                                title = detail.title,
+                                lyricsSnippet = snippet.ifBlank { null }
+                            )
+                            val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                            cm?.setPrimaryClip(ClipData.newPlainText("TG Волна — трек", prompt))
+                            aiPromptCopied = true
+                        },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = YandexColors.Yellow,
+                            contentColor = YandexColors.OnYellow
+                        ),
+                        shape = RoundedCornerShape(50),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = if (aiPromptCopied) "Скопировано! Открой чат ниже" else "1. Скопировать промпт для трека",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+
+                    val quickLinks = listOf(
+                        "ChatGPT" to "https://chatgpt.com/",
+                        "Gemini" to "https://gemini.google.com/",
+                        "DeepSeek" to "https://chat.deepseek.com/",
+                        "Алиса" to "https://alice.yandex.ru/",
+                        "Google" to "https://www.google.com/search?q=$googleQuery"
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        quickLinks.forEach { (label, url) ->
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(50))
+                                    .background(Color.White.copy(alpha = 0.10f))
+                                    .clickable {
+                                        runCatching {
+                                            ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                                        }
+                                    }
+                                    .padding(horizontal = 11.dp, vertical = 6.dp)
+                            ) {
+                                Text(
+                                    text = label,
+                                    color = if (label == "Google") YandexColors.Yellow else Color.White,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                        }
+                    }
+
+                    OutlinedTextField(
+                        value = aiResponseText,
+                        onValueChange = { aiResponseText = it },
+                        label = { Text("2. Вставь JSON-ответ ИИ") },
+                        singleLine = false,
+                        maxLines = 4,
+                        colors = textFieldColors,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Button(
+                            onClick = {
+                                val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                val clipText = cm?.primaryClip?.getItemAt(0)?.coerceToText(ctx)?.toString().orEmpty()
+                                if (clipText.isNotBlank()) aiResponseText = clipText
+                            },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = Color.White.copy(alpha = 0.10f),
+                                contentColor = Color.White
+                            ),
+                            shape = RoundedCornerShape(50),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+                        ) {
+                            Text("Из буфера", fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                        Button(
+                            onClick = {
+                                val parsed = BatchAiPromptHelper.parseSingleResponse(aiResponseText)
+                                if (parsed != null) {
+                                    artistText = parsed.artist
+                                    titleText = parsed.title
+                                    if (parsed.releaseYear != null) yearText = parsed.releaseYear.toString()
+                                    if (!parsed.genre.isNullOrBlank()) {
+                                        selectedGenre = GenreMapper.pickBestGenre(listOf(parsed.genre), parsed.artist, parsed.title)
+                                    }
+                                    statusNote = "Распознано! Проверь и нажми «Сохранить»"
+                                    tabIndex = 1
+                                } else {
+                                    statusNote = "Не удалось разобрать JSON — проверь ответ"
+                                }
+                            },
+                            enabled = aiResponseText.isNotBlank(),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = YandexColors.Yellow,
+                                contentColor = YandexColors.OnYellow
+                            ),
+                            shape = RoundedCornerShape(50),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("Применить ответ ИИ", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+
+                    HorizontalDivider(
+                        thickness = 0.5.dp,
+                        color = Color.White.copy(alpha = 0.12f),
+                        modifier = Modifier.padding(vertical = 2.dp)
+                    )
+
+                    Text(
+                        text = "Или найди по строчке текста (LRCLIB):",
+                        color = YandexColors.TextMuted,
+                        fontSize = 11.sp
                     )
                     OutlinedTextField(
                         value = snippet,
                         onValueChange = { snippet = it },
-                        label = { Text("Строчка текста (необяз. для ИИ)") },
+                        label = { Text("Строчка текста песни") },
                         singleLine = false,
-                        maxLines = 3,
+                        maxLines = 2,
                         colors = textFieldColors,
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -730,65 +923,14 @@ private fun FixTrackDialog(
                             },
                             enabled = !searching,
                             colors = ButtonDefaults.buttonColors(
-                                containerColor = YandexColors.Yellow,
-                                contentColor = YandexColors.OnYellow
+                                containerColor = Color.White.copy(alpha = 0.12f),
+                                contentColor = Color.White
                             ),
                             shape = RoundedCornerShape(50),
                             modifier = Modifier.weight(1f)
                         ) {
-                            Text("Искать по тексту", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            Text("Искать по тексту", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                         }
-                        if (aiEnabled) {
-                            Button(
-                                onClick = {
-                                    scope.launch {
-                                        searching = true
-                                        statusNote = "Спрашиваем ИИ…"
-                                        val res = onIdentifyWithAi(detail.artistName, detail.title, snippet.ifBlank { null })
-                                        if (res != null) {
-                                            artistText = res.artist
-                                            titleText = res.title
-                                            if (res.releaseYear != null) yearText = res.releaseYear.toString()
-                                            if (!res.genre.isNullOrBlank()) selectedGenre = res.genre
-                                            statusNote = "Найдено: ${res.artist} — ${res.title}"
-                                            tabIndex = 1
-                                        } else {
-                                            statusNote = "ИИ не смог уверенно определить трек"
-                                        }
-                                        searching = false
-                                    }
-                                },
-                                enabled = !searching,
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = Color.White.copy(alpha = 0.14f),
-                                    contentColor = Color.White
-                                ),
-                                shape = RoundedCornerShape(50)
-                            ) {
-                                Text("ИИ", fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                            }
-                        }
-                    }
-
-                    val ctx = LocalContext.current
-                    Button(
-                        onClick = {
-                            val query = "${detail.artistName.takeUnless { it == "Неизвестный артист" }.orEmpty()} ${detail.title} песня исполнитель год".trim()
-                            runCatching {
-                                val encoded = URLEncoder.encode(query, "UTF-8")
-                                ctx.startActivity(
-                                    Intent(Intent.ACTION_VIEW, Uri.parse("https://www.google.com/search?q=$encoded"))
-                                )
-                            }
-                        },
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = Color.White.copy(alpha = 0.10f),
-                            contentColor = YandexColors.Yellow
-                        ),
-                        shape = RoundedCornerShape(50),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text("Найти в Google (AI-сводка)", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                     }
 
                     if (searching) {

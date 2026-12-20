@@ -116,6 +116,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _statusMsg = MutableStateFlow<String?>(null)
 
     private var lyricsFetchJob: Job? = null
+    private var snapshottedUnresolvedPool: List<UnresolvedTrackItem> = emptyList()
 
     private val _uiState = MutableStateFlow(MainUiState(aiSettings = repository.aiSettings.value))
     val uiState: StateFlow<MainUiState> = _uiState.asStateFlow()
@@ -521,25 +522,77 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun snapshotUnresolvedPool(items: List<UnresolvedTrackItem>) {
+        snapshottedUnresolvedPool = items.toList()
+    }
+
     fun applyBatchAiResponse(rawResponse: String) {
         if (_isBusy.value) return
-        val pool = _uiState.value.unresolvedTracks
+        val pool = snapshottedUnresolvedPool.ifEmpty { _uiState.value.unresolvedTracks }
         if (pool.isEmpty()) {
             _statusMsg.value = "Список неопознанных треков уже пуст"
             return
         }
         viewModelScope.launch {
             _isBusy.value = true
-            _statusMsg.value = "Применяем ответы ИИ и подтягиваем обложки..."
-            val (applied, _) = withContext(Dispatchers.IO) {
+            _statusMsg.value = "Применяем ответы ИИ…"
+            val (applied, _, poolSize) = withContext(Dispatchers.IO) {
                 repository.applyBatchAiResolution(pool, rawResponse)
+            }
+            if (applied > 0) {
+                snapshottedUnresolvedPool = emptyList()
             }
             _isBusy.value = false
             _statusMsg.value = if (applied > 0) {
-                "Разобрано и обновлено треков: $applied"
+                "Обновлено $applied из $poolSize треков (обложки догружаются…)"
             } else {
                 "Не удалось разобрать JSON-ответ ИИ — проверь формат"
             }
+        }
+    }
+
+    fun dismissUnresolvedTrack(primaryArtist: String, title: String) {
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                repository.dismissUnresolvedTrack(primaryArtist, title)
+            }
+            _statusMsg.value = "Трек отмечен как проверенный"
+        }
+    }
+
+    fun refreshSingleTrack(primaryArtist: String, title: String) {
+        if (_isBusy.value) return
+        viewModelScope.launch {
+            _isBusy.value = true
+            _statusMsg.value = "Обновляем инфу о треке из каталогов…"
+            val enriched = withContext(Dispatchers.IO) {
+                repository.refreshSingleTrack(primaryArtist, title)
+            }
+            if (enriched.wasOffline) {
+                _statusMsg.value = "Нет интернета для обновления"
+            } else {
+                val updatedArtist = enriched.canonicalArtist
+                    ?.takeIf { it.isNotBlank() && (enriched.isVerified || primaryArtist == "Неизвестный артист") }
+                    ?: primaryArtist
+                val updatedTitle = enriched.canonicalTitle
+                    ?.takeIf { it.isNotBlank() && (enriched.isVerified || primaryArtist == "Неизвестный артист") }
+                    ?: title
+                val routes = _detailRoutes.value
+                val top = routes.lastOrNull()
+                if (top is DetailRoute.Track &&
+                    (!updatedArtist.equals(top.artist, ignoreCase = true) ||
+                        !updatedTitle.equals(top.title, ignoreCase = true))
+                ) {
+                    _detailRoutes.value = routes.dropLast(1) + DetailRoute.Track(
+                        artist = updatedArtist,
+                        title = updatedTitle,
+                        followLive = top.followLive
+                    )
+                }
+                val yearSuffix = enriched.releaseYear?.let { " ($it)" }.orEmpty()
+                _statusMsg.value = "Инфа обновлена: $updatedArtist — $updatedTitle$yearSuffix"
+            }
+            _isBusy.value = false
         }
     }
 
