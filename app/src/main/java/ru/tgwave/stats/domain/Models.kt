@@ -27,6 +27,8 @@ data class LiveNowPlaying(
     val durationMs: Long,
     val accumulatedMs: Long,
     val positionMs: Long = 0L,
+    val positionTimestampElapsedMs: Long = 0L,
+    val playbackSpeed: Float = 1f,
     val isPlaying: Boolean,
     val coverBitmap: Bitmap? = null,
     val coverUrl: String? = null,

@@ -31,8 +31,8 @@ class StatsRepository private constructor(context: Context) {
     private val appContext = context.applicationContext
     private val db = StatsDatabaseHelper(appContext)
     val aiResolver = AiTrackResolver(appContext)
-    private val enricher = MetadataEnricher(appContext, db, aiResolver)
     private val lyricsRepo = LyricsRepository(db)
+    private val enricher = MetadataEnricher(appContext, db, aiResolver, lyricsRepo)
     private val prefs: SharedPreferences =
         appContext.getSharedPreferences("tg_wave_prefs", Context.MODE_PRIVATE)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -248,7 +248,11 @@ class StatsRepository private constructor(context: Context) {
         rawArtist: String,
         rawTitle: String,
         lyricsSnippet: String? = null
-    ): AiResolvedTrack? = aiResolver.resolveTrack(rawArtist, rawTitle, lyricsSnippet)
+    ): AiResolvedTrack? {
+        val effectiveSnippet = lyricsSnippet?.trim()?.takeIf { it.length >= 4 }
+            ?: runCatching { lyricsRepo.findLyricsSnippet(rawArtist, rawTitle) }.getOrNull()
+        return aiResolver.resolveTrack(rawArtist, rawTitle, effectiveSnippet)
+    }
 
     suspend fun applyManualTrackOverride(
         oldPrimaryArtist: String,
@@ -407,7 +411,7 @@ class StatsRepository private constructor(context: Context) {
 
     companion object {
         private const val KEY_FUZZY_MATCHING = "fuzzy_tg_packages"
-        private const val KEY_CATALOG_V5_MIGRATED = "catalog_v5_accurate_migrated"
+        private const val KEY_CATALOG_V5_MIGRATED = "catalog_v6_fuzzy_migrated"
         private const val KEY_DEDUP_FRAGMENTED_V1 = "dedup_fragmented_v1_done"
 
         @Volatile

@@ -33,7 +33,8 @@ data class EnrichedTrackInfo(
 class MetadataEnricher(
     private val context: Context,
     private val db: StatsDatabaseHelper,
-    private val aiResolver: AiTrackResolver
+    private val aiResolver: AiTrackResolver,
+    private val lyricsRepo: LyricsRepository
 ) {
 
     private val currentYear: Int = Calendar.getInstance().get(Calendar.YEAR)
@@ -199,9 +200,11 @@ class MetadataEnricher(
         var extraArtistImg = pass.artistPhoto
 
         // Extreme fallback: optional open-source LLM (disabled by default in Settings)
+        // Automatically pulls a lyrics snippet from LRCLIB to help identify messy/banned tracks
         var aiHint: AiResolvedTrack? = null
         if (!isVerified && allowAiFallback && aiResolver.isEnabled()) {
-            aiHint = aiResolver.resolveTrack(rawArtist, rawTitle)
+            val autoSnippet = runCatching { lyricsRepo.findLyricsSnippet(rawArtist, rawTitle) }.getOrNull()
+            aiHint = aiResolver.resolveTrack(rawArtist, rawTitle, lyricsSnippet = autoSnippet)
             if (aiHint != null) {
                 val followUp = executeCatalogSearch(aiHint.artist, aiHint.title, isUnknownArtist = false)
                 val followStrong = followUp.candidates.filter { it.score >= 0.68f }.sortedByDescending { it.score }
@@ -969,7 +972,7 @@ class MetadataEnricher(
                     val ratio = min(normCand.length, normT.length).toFloat() / max(normCand.length, normT.length).toFloat()
                     (0.76f + 0.22f * ratio).coerceAtMost(0.96f)
                 }
-                else -> tokenDice(normCand, normT)
+                else -> max(tokenDice(normCand, normT), fuzzyTokenSimilarity(normCand, normT))
             }
             if (s > best) best = s
         }
@@ -981,17 +984,78 @@ class MetadataEnricher(
         val b = normalizeWords(candTitle)
         if (a.isBlank() || b.isBlank()) return 0f
         if (a == b) return 1.0f
-        val dice = tokenDice(a, b)
+        val dice = max(tokenDice(a, b), fuzzyTokenSimilarity(a, b))
         val contained = if (min(a.length, b.length) >= 4 && (a.contains(b) || b.contains(a))) {
             val ratio = min(a.length, b.length).toFloat() / max(a.length, b.length).toFloat()
             0.70f + 0.28f * ratio
         } else 0f
-        val translitBonus = if (isMostlyLatin(a) && hasCyrillic(b)) {
-            tokenDice(transliterateLatinToCyrillic(a), b)
-        } else if (hasCyrillic(a) && isMostlyLatin(b)) {
-            tokenDice(transliterateCyrillicToLatin(a), b)
-        } else 0f
+        val translitBonus = when {
+            isMostlyLatin(a) && hasCyrillic(b) -> {
+                val aCyr = transliterateLatinToCyrillic(a)
+                max(tokenDice(aCyr, b), fuzzyTokenSimilarity(aCyr, b))
+            }
+            hasCyrillic(a) && isMostlyLatin(b) -> {
+                val aLat = transliterateCyrillicToLatin(a)
+                max(tokenDice(aLat, b), fuzzyTokenSimilarity(aLat, b))
+            }
+            else -> 0f
+        }
         return maxOf(dice, contained, translitBonus)
+    }
+
+    private fun fuzzyTokenSimilarity(a: String, b: String): Float {
+        val ta = a.split(' ').filter { it.length >= 2 }
+        val tb = b.split(' ').filter { it.length >= 2 }
+        if (ta.isEmpty() || tb.isEmpty()) return 0f
+        fun matchAvg(src: List<String>, dst: List<String>): Float {
+            var sum = 0f
+            for (w1 in src) {
+                val f1 = phoneticFold(w1)
+                var bestW = 0f
+                for (w2 in dst) {
+                    val s = if (w1 == w2) 1f else levenshteinSimilarity(f1, phoneticFold(w2))
+                    if (s > bestW) bestW = s
+                }
+                if (bestW >= 0.72f) sum += bestW
+            }
+            return sum / src.size.toFloat()
+        }
+        val forward = matchAvg(ta, tb)
+        val backward = matchAvg(tb, ta)
+        return (forward + backward) * 0.5f
+    }
+
+    private fun phoneticFold(word: String): String {
+        var s = word.lowercase(Locale.ROOT)
+            .replace('ё', 'е')
+            .replace("ck", "k")
+            .replace("ph", "f")
+            .replace("qu", "k")
+            .replace("x", "ks")
+            .replace('c', 'k')
+            .replace('w', 'v')
+            .replace('y', 'i')
+        if (s.length >= 5 && s.endsWith('s')) {
+            s = s.dropLast(1)
+        }
+        return s
+    }
+
+    private fun levenshteinSimilarity(a: String, b: String): Float {
+        if (a == b) return 1f
+        val maxLen = max(a.length, b.length)
+        if (maxLen == 0) return 1f
+        val prev = IntArray(b.length + 1) { it }
+        val curr = IntArray(b.length + 1)
+        for (i in 1..a.length) {
+            curr[0] = i
+            for (j in 1..b.length) {
+                val cost = if (a[i - 1] == b[j - 1]) 0 else 1
+                curr[j] = minOf(curr[j - 1] + 1, prev[j] + 1, prev[j - 1] + cost)
+            }
+            System.arraycopy(curr, 0, prev, 0, prev.size)
+        }
+        return (1f - prev[b.length].toFloat() / maxLen.toFloat()).coerceIn(0f, 1f)
     }
 
     private fun tokenDice(a: String, b: String): Float {

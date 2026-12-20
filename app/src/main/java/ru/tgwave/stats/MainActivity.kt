@@ -1,6 +1,5 @@
 package ru.tgwave.stats
 
-import android.content.ComponentName
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
@@ -46,7 +45,9 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -56,6 +57,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import ru.tgwave.stats.domain.ListeningEvent
+import ru.tgwave.stats.service.OemBackgroundHelper
+import ru.tgwave.stats.share.LyricQuoteExporter
 import ru.tgwave.stats.share.ReportImageExporter
 import ru.tgwave.stats.ui.AppTab
 import ru.tgwave.stats.ui.ChartSection
@@ -310,6 +313,9 @@ class MainActivity : ComponentActivity() {
                             hasAudioPermission = hasAudioPermission,
                             aiEnabled = state.aiSettings.enabled && state.aiSettings.apiKey.isNotBlank(),
                             onRequestAudioPermission = requestAudioPermission,
+                            onTogglePlayPause = viewModel::togglePlayPause,
+                            onSkipPrevious = viewModel::skipToPrevious,
+                            onSkipNext = viewModel::skipToNext,
                             onOpenLyrics = { artist, title, coverUrl, durMs, follow ->
                                 viewModel.openLyrics(artist, title, coverUrl, durMs, follow)
                             },
@@ -356,16 +362,19 @@ class MainActivity : ComponentActivity() {
 
                     if (state.lyricsUi.visible) {
                         val lyr = state.lyricsUi
+                        val quoteScope = rememberCoroutineScope()
                         val liveForLyrics = liveNowPlaying?.takeIf {
                             it.title.equals(lyr.title, ignoreCase = true) &&
                                 (it.artist.equals(lyr.artist, ignoreCase = true) ||
                                     it.artist.contains(lyr.artist, ignoreCase = true))
                         }
+                        val lyrCover = liveForLyrics?.coverUrl ?: lyr.coverUrl ?: hdMiniCover
+                        val lyrBmp = if ((liveForLyrics?.coverUrl ?: lyr.coverUrl).isNullOrBlank()) liveForLyrics?.coverBitmap else null
                         KaraokeLyricsOverlay(
                             title = lyr.title,
                             artist = lyr.artist,
-                            coverUrl = liveForLyrics?.coverUrl ?: lyr.coverUrl ?: hdMiniCover,
-                            directBitmap = if ((liveForLyrics?.coverUrl ?: lyr.coverUrl).isNullOrBlank()) liveForLyrics?.coverBitmap else null,
+                            coverUrl = lyrCover,
+                            directBitmap = lyrBmp,
                             isLiveTrack = liveForLyrics != null,
                             liveNowPlaying = liveForLyrics,
                             beat = if (liveForLyrics?.isPlaying == true) liveBeat else ru.tgwave.stats.ui.audio.BeatFrame.IDLE,
@@ -373,6 +382,21 @@ class MainActivity : ComponentActivity() {
                             isLoading = lyr.isLoading,
                             errorMessage = lyr.errorMessage,
                             onSeekTo = viewModel::seekPlayback,
+                            onTogglePlayPause = viewModel::togglePlayPause,
+                            onSkipPrevious = viewModel::skipToPrevious,
+                            onSkipNext = viewModel::skipToNext,
+                            onShareQuote = { chosenLines ->
+                                quoteScope.launch {
+                                    LyricQuoteExporter.shareQuoteCard(
+                                        context = this@MainActivity,
+                                        title = lyr.title,
+                                        artist = lyr.artist,
+                                        coverUrl = lyrCover,
+                                        directBitmap = lyrBmp,
+                                        lines = chosenLines
+                                    )
+                                }
+                            },
                             onRetry = viewModel::retryLyrics,
                             onClose = viewModel::closeLyrics
                         )
@@ -408,61 +432,11 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun openMiuiAutostartSettings() {
-        val candidates = listOf(
-            Intent().setComponent(
-                ComponentName(
-                    "com.miui.securitycenter",
-                    "com.miui.permcenter.autostart.AutoStartManagementActivity"
-                )
-            ),
-            Intent("miui.intent.action.APP_PERM_EDITOR").apply {
-                setClassName(
-                    "com.miui.securitycenter",
-                    "com.miui.permcenter.permissions.PermissionsEditorActivity"
-                )
-                putExtra("extra_pkgname", packageName)
-            },
-            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
-                data = Uri.parse("package:$packageName")
-            }
-        )
-        for (intent in candidates) {
-            try {
-                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                startActivity(intent)
-                return
-            } catch (_: Throwable) {
-            }
-        }
+        OemBackgroundHelper.openAutostartSettings(this)
     }
 
     private fun openMiuiBatterySettings() {
-        val candidates = listOf(
-            Intent("miui.intent.action.POWER_HIDE_MODE_APP_LIST").apply {
-                putExtra("package_name", packageName)
-                putExtra("package_label", getString(R.string.app_name))
-            },
-            Intent().setComponent(
-                ComponentName(
-                    "com.miui.powerkeeper",
-                    "com.miui.powerkeeper.ui.HiddenAppsConfigActivity"
-                )
-            ).apply {
-                putExtra("package_name", packageName)
-                putExtra("package_label", getString(R.string.app_name))
-            },
-            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
-                data = Uri.parse("package:$packageName")
-            }
-        )
-        for (intent in candidates) {
-            try {
-                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                startActivity(intent)
-                return
-            } catch (_: Throwable) {
-            }
-        }
+        OemBackgroundHelper.openBackgroundBatterySettings(this)
     }
 }
 

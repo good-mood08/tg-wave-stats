@@ -33,8 +33,12 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import android.content.Intent
+import android.net.Uri
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import ru.tgwave.stats.data.AiSettings
+import ru.tgwave.stats.service.OemBackgroundHelper
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -176,7 +180,9 @@ fun SettingsScreen(
                     onClick = onRequestAudioPermission
                 )
 
-                // Xiaomi / MIUI background helper without persistent notification
+                // Universal multi-OEM background helper (Xiaomi / Samsung / Huawei / Honor / OPPO / Realme / OnePlus / Vivo / Pixel / Stock)
+                val vendorLabel = remember { OemBackgroundHelper.detectVendorLabel() }
+                val hasAutostart = remember { OemBackgroundHelper.hasDedicatedAutostartScreen() }
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -186,13 +192,13 @@ fun SettingsScreen(
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Text(
-                        text = "Xiaomi / MIUI: сбор без открытия приложения",
+                        text = "Фоновый сбор без открытия ($vendorLabel)",
                         color = YandexColors.TextPrimary,
                         fontWeight = FontWeight.Bold,
                         fontSize = 14.sp
                     )
                     Text(
-                        text = "Включи оба пункта один раз, чтобы система не усыпляла трекер после смахивания из недавних.",
+                        text = "Включи эти разрешения один раз, чтобы система не усыпляла трекер после смахивания из недавних.",
                         color = YandexColors.TextSecondary,
                         fontSize = 12.sp
                     )
@@ -207,7 +213,12 @@ fun SettingsScreen(
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                             modifier = Modifier.weight(1f)
                         ) {
-                            Text("Автозапуск MIUI", fontWeight = FontWeight.Bold, fontSize = 12.sp, maxLines = 1)
+                            Text(
+                                text = if (hasAutostart) "Автозапуск" else "О приложении",
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 12.sp,
+                                maxLines = 1
+                            )
                         }
                         Button(
                             onClick = onOpenMiuiBattery,
@@ -219,7 +230,7 @@ fun SettingsScreen(
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                             modifier = Modifier.weight(1f)
                         ) {
-                            Text("Нет ограничений", fontWeight = FontWeight.Bold, fontSize = 12.sp, maxLines = 1)
+                            Text("Батарея", fontWeight = FontWeight.Bold, fontSize = 12.sp, maxLines = 1)
                         }
                     }
                 }
@@ -748,10 +759,38 @@ private fun AiFallbackSettingsCard(
             }
 
             Text(
-                text = "Вызывается только когда Яндекс Музыка, MusicBrainz, Deezer и iTunes не нашли трек — или вручную в «Уточнить трек».",
+                text = "Вызывается только когда Яндекс Музыка, MusicBrainz, Deezer и iTunes не нашли трек — или вручную в «Уточнить трек». Текст песни подтягивается автоматически из LRCLIB.",
                 color = YandexColors.TextMuted,
                 fontSize = 11.sp
             )
+
+            if (preset == AiSettings.PRESET_OPENROUTER || preset == AiSettings.PRESET_GROQ) {
+                val ctx = LocalContext.current
+                val keyUrl = if (preset == AiSettings.PRESET_GROQ) {
+                    "https://console.groq.com/keys"
+                } else {
+                    "https://openrouter.ai/settings/keys"
+                }
+                TextButton(
+                    onClick = {
+                        runCatching {
+                            ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(keyUrl)))
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = if (preset == AiSettings.PRESET_GROQ) {
+                            "Получить бесплатный ключ Groq →"
+                        } else {
+                            "Получить бесплатный ключ OpenRouter →"
+                        },
+                        color = YandexColors.Yellow,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 12.sp
+                    )
+                }
+            }
 
             Button(
                 onClick = {

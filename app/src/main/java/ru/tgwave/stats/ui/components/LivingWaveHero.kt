@@ -547,35 +547,6 @@ private fun HeroCardHeaderRow(
                         maxLines = 1
                     )
                 }
-            } else if (isPlaying && isLiveAudioFft) {
-                Row(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(50))
-                        .background(YandexColors.WaveEmerald.copy(alpha = 0.16f))
-                        .padding(horizontal = 7.dp, vertical = 3.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(5.dp)
-                            .graphicsLayer {
-                                val s = 0.85f + kick * 0.50f
-                                scaleX = s
-                                scaleY = s
-                                alpha = (0.50f + kick * 0.50f).coerceIn(0f, 1f)
-                            }
-                            .clip(CircleShape)
-                            .background(YandexColors.WaveEmerald)
-                    )
-                    Text(
-                        text = "LIVE · $effectiveBpm BPM",
-                        color = YandexColors.WaveEmerald,
-                        fontSize = 9.sp,
-                        fontWeight = FontWeight.ExtraBold,
-                        maxLines = 1
-                    )
-                }
             }
         }
 
@@ -769,13 +740,6 @@ private fun HeroSpectrumAndProgress(
                 text = posLabel,
                 color = YandexColors.TextSecondary,
                 fontSize = 11.sp,
-                style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum")
-            )
-            Text(
-                text = "в зачёте ${formatTrackTime(accumulatedMs)}",
-                color = primaryGlow,
-                fontSize = 11.sp,
-                fontWeight = FontWeight.Bold,
                 style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum")
             )
             Text(

@@ -363,6 +363,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         TelegramMediaListenerService.seekCurrentPlayback(positionMs)
     }
 
+    fun togglePlayPause() {
+        TelegramMediaListenerService.togglePlayPause()
+    }
+
+    fun skipToNext() {
+        TelegramMediaListenerService.skipToNext()
+    }
+
+    fun skipToPrevious() {
+        TelegramMediaListenerService.skipToPrevious()
+    }
+
     fun updateAiSettings(settings: AiSettings) {
         repository.updateAiSettings(settings)
     }

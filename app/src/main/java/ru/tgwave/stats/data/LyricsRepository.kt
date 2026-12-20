@@ -48,7 +48,11 @@ class LyricsRepository(private val db: StatsDatabaseHelper) {
         if (!forceRefresh) {
             val cached = db.getCachedLyrics(lookupKey)
             if (cached != null) {
-                return@withContext recordToTrackLyrics(cached, cleanArtist, cleanTitle)
+                val artistValid = cleanArtist.isBlank() || cleanArtist == "Неизвестный артист" ||
+                    cached.artistName.isNullOrBlank() || lyricsArtistMatches(cached.artistName, cleanArtist)
+                if (artistValid) {
+                    return@withContext recordToTrackLyrics(cached, cleanArtist, cleanTitle)
+                }
             }
         }
 
@@ -60,14 +64,21 @@ class LyricsRepository(private val db: StatsDatabaseHelper) {
                 !exactObj.optString("plainLyrics").isNullOrBlank() ||
                 exactObj.optBoolean("instrumental", false))
         ) {
-            val saved = saveRecord(lookupKey, exactObj, cleanArtist, cleanTitle)
-            return@withContext recordToTrackLyrics(saved, cleanArtist, cleanTitle)
+            val exactArtist = exactObj.optString("artistName", "")
+            if (cleanArtist.isBlank() || cleanArtist == "Неизвестный артист" ||
+                exactArtist.isBlank() || lyricsArtistMatches(exactArtist, cleanArtist)
+            ) {
+                val saved = saveRecord(lookupKey, exactObj, cleanArtist, cleanTitle)
+                return@withContext recordToTrackLyrics(saved, cleanArtist, cleanTitle)
+            }
         }
 
-        // 2. Fallback /api/search lookup (prefers syncedLyrics and close artist/title/duration match)
+        // 2. Fallback /api/search lookup (STRICT artist match + Latin translit query)
+        val latTitle = if (hasCyrillic(cleanTitle)) transliterateCyrillicToLatin(cleanTitle) else null
         val queries = linkedSetOf(
             "$cleanArtist $cleanTitle".trim(),
             "${stripBrackets(cleanArtist)} ${stripBrackets(cleanTitle)}".trim(),
+            latTitle?.let { "$cleanArtist $it".trim() }.orEmpty(),
             stripBrackets(cleanTitle).trim()
         ).filter { it.isNotBlank() }
 
@@ -80,12 +91,45 @@ class LyricsRepository(private val db: StatsDatabaseHelper) {
             }
         }
 
-        // Fall back to exact plain/no-synced response if present
-        if (exactObj != null) {
-            val saved = saveRecord(lookupKey, exactObj, cleanArtist, cleanTitle)
-            return@withContext recordToTrackLyrics(saved, cleanArtist, cleanTitle)
+        null
+    }
+
+    suspend fun findLyricsSnippet(rawArtist: String, rawTitle: String): String? = withContext(Dispatchers.IO) {
+        val cleanArtist = rawArtist.trim().takeUnless { it == "Неизвестный артист" }.orEmpty()
+        val cleanTitle = rawTitle.trim()
+        if (cleanTitle.isBlank() && cleanArtist.isBlank()) return@withContext null
+
+        val lookupKey = "${rawArtist.trim().lowercase(Locale.ROOT)}::${cleanTitle.lowercase(Locale.ROOT)}"
+        db.getCachedLyrics(lookupKey)?.let { cached ->
+            val ok = cleanArtist.isBlank() || cached.artistName.isNullOrBlank() ||
+                lyricsArtistMatches(cached.artistName, cleanArtist)
+            if (ok) extractCleanSnippet(cached.plainLyrics, cached.syncedLrc)?.let { return@withContext it }
+        }
+
+        val queries = linkedSetOf(
+            "$cleanArtist $cleanTitle".trim(),
+            stripBrackets(cleanTitle).trim()
+        ).filter { it.length >= 3 }
+
+        for (q in queries) {
+            val arr = fetchSearchArray(q) ?: continue
+            val best = pickBestSearchItem(arr, rawArtist, cleanTitle, null) ?: continue
+            val plain = best.optString("plainLyrics", "").takeIf { it.isNotBlank() && it != "null" }
+            val synced = best.optString("syncedLyrics", "").takeIf { it.isNotBlank() && it != "null" }
+            extractCleanSnippet(plain, synced)?.let { return@withContext it }
         }
         null
+    }
+
+    private fun extractCleanSnippet(plainLyrics: String?, syncedLrc: String?): String? {
+        val rawText = when {
+            !plainLyrics.isNullOrBlank() -> plainLyrics
+            !syncedLrc.isNullOrBlank() -> lrcTimestampRegex.replace(syncedLrc, "")
+            else -> return null
+        }
+        val lines = rawText.lines().map { it.trim() }.filter { it.length >= 3 }.take(6)
+        if (lines.isEmpty()) return null
+        return lines.joinToString("\n").take(280)
     }
 
     suspend fun searchBySnippet(snippet: String): List<LyricsSearchHit> = withContext(Dispatchers.IO) {
@@ -159,16 +203,18 @@ class LyricsRepository(private val db: StatsDatabaseHelper) {
             val instrumental = obj.optBoolean("instrumental", false)
             if (synced == null && plain == null && !instrumental) continue
 
-            val candArtist = normalize(obj.optString("artistName", ""))
+            val candArtistRaw = obj.optString("artistName", "")
+            val candArtist = normalize(candArtistRaw)
             val candTitle = normalize(obj.optString("trackName", ""))
             var score = 0f
             if (candTitle == normTitle) score += 3f
             else if (normTitle.length >= 3 && (candTitle.contains(normTitle) || normTitle.contains(candTitle))) score += 2f
+            else if (hasCyrillic(normTitle) && !hasCyrillic(candTitle) && transliterateCyrillicToLatin(normTitle) == candTitle) score += 2.5f
             else continue
 
             if (normArtist.isNotBlank() && normArtist != "неизвестный артист") {
-                if (candArtist == normArtist) score += 3f
-                else if (candArtist.contains(normArtist) || normArtist.contains(candArtist)) score += 2f
+                if (!lyricsArtistMatches(candArtistRaw, targetArtist)) continue
+                score += if (candArtist == normArtist) 3f else 2f
             } else {
                 score += 1f
             }
@@ -250,6 +296,40 @@ class LyricsRepository(private val db: StatsDatabaseHelper) {
             }
         }
         return result.sortedBy { it.timeMs }
+    }
+
+    private fun lyricsArtistMatches(candArtist: String, targetArtist: String): Boolean {
+        val a = normalize(candArtist)
+        val b = normalize(targetArtist)
+        if (a.isBlank() || b.isBlank()) return false
+        if (a == b) return true
+        if (minOf(a.length, b.length) >= 3 && (a.contains(b) || b.contains(a))) return true
+        val ta = a.split(' ').filter { it.length >= 2 }.toSet()
+        val tb = b.split(' ').filter { it.length >= 2 }.toSet()
+        if (ta.isNotEmpty() && tb.isNotEmpty()) {
+            val inter = ta.count { it in tb }
+            if ((2f * inter) / (ta.size + tb.size) >= 0.62f) return true
+        }
+        if (hasCyrillic(b) && !hasCyrillic(a)) {
+            val bLat = transliterateCyrillicToLatin(b)
+            if (bLat == a || (minOf(a.length, bLat.length) >= 3 && (a.contains(bLat) || bLat.contains(a)))) return true
+        }
+        return false
+    }
+
+    private fun hasCyrillic(text: String): Boolean = text.any { it in 'А'..'я' || it == 'ё' || it == 'Ё' }
+
+    private fun transliterateCyrillicToLatin(input: String): String {
+        val map = mapOf(
+            'а' to "a", 'б' to "b", 'в' to "v", 'г' to "g", 'д' to "d", 'е' to "e", 'ё' to "yo",
+            'ж' to "zh", 'з' to "z", 'и' to "i", 'й' to "y", 'к' to "k", 'л' to "l", 'м' to "m",
+            'н' to "n", 'о' to "o", 'п' to "p", 'р' to "r", 'с' to "s", 'т' to "t", 'у' to "u",
+            'ф' to "f", 'х' to "kh", 'ц' to "ts", 'ч' to "ch", 'ш' to "sh", 'щ' to "shch",
+            'ъ' to "", 'ы' to "y", 'ь' to "", 'э' to "e", 'ю' to "yu", 'я' to "ya"
+        )
+        return buildString(input.length * 2) {
+            for (ch in input.lowercase(Locale.ROOT)) append(map[ch] ?: ch.toString())
+        }
     }
 
     private fun normalize(input: String): String {

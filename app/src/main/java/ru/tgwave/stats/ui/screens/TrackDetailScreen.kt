@@ -95,6 +95,9 @@ fun TrackDetailScreen(
     hasAudioPermission: Boolean,
     aiEnabled: Boolean,
     onRequestAudioPermission: () -> Unit,
+    onTogglePlayPause: () -> Unit = {},
+    onSkipPrevious: () -> Unit = {},
+    onSkipNext: () -> Unit = {},
     onOpenLyrics: (artist: String, title: String, coverUrl: String?, durationMs: Long, followLive: Boolean) -> Unit,
     onSearchByLyrics: suspend (String) -> List<LyricsSearchHit>,
     onIdentifyWithAi: suspend (String, String, String?) -> AiResolvedTrack?,
@@ -266,7 +269,7 @@ fun TrackDetailScreen(
                             CassetteDeckView(
                                 title = detail.title,
                                 artist = detail.artistName,
-                                metaSubtitle = if (followLive && isThisTrackLive) "Автосмена эфира" else periodLabel,
+                                metaSubtitle = detail.genre,
                                 coverUrl = effectiveCover,
                                 directBitmap = directBmp,
                                 accentColor = primaryColor,
@@ -333,63 +336,48 @@ fun TrackDetailScreen(
                         }
                     }
 
-                    // Status row under deck (only live FFT status when this track is actually playing)
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        when {
-                            isThisTrackLive && effectivePlaying && !hasAudioPermission -> {
-                                Row(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(50))
-                                        .background(YandexColors.YellowSoft)
-                                        .clickable(onClick = onRequestAudioPermission)
-                                        .padding(horizontal = 12.dp, vertical = 6.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text(
-                                        text = "⚡ Включить FFT-бит по звуку",
-                                        color = YandexColors.Yellow,
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                }
+                    // Clean Yandex Music-style live controls (only when track is actually playing/paused in Telegram)
+                    if (isThisTrackLive) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(26.dp, Alignment.CenterHorizontally),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(44.dp)
+                                    .clip(CircleShape)
+                                    .background(Color.White.copy(alpha = 0.08f))
+                                    .clickable(onClick = onSkipPrevious),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text("⏮", color = Color.White, fontSize = 18.sp)
                             }
-                            isThisTrackLive && effectivePlaying -> {
+                            Box(
+                                modifier = Modifier
+                                    .size(56.dp)
+                                    .clip(CircleShape)
+                                    .background(Color.White)
+                                    .clickable(onClick = onTogglePlayPause),
+                                contentAlignment = Alignment.Center
+                            ) {
                                 Text(
-                                    text = if (beat.isLiveAudioFft) "● Синхронизация по звуку активна" else "● Ритм ${beat.effectiveBpm} BPM",
-                                    color = YandexColors.WaveEmerald,
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.SemiBold
+                                    text = if (effectivePlaying) "❚❚" else "▶",
+                                    color = Color.Black,
+                                    fontSize = 19.sp,
+                                    fontWeight = FontWeight.Black
                                 )
                             }
-                            isThisTrackLive -> {
-                                Text(
-                                    text = "❚❚ На паузе в Telegram",
-                                    color = YandexColors.TextSecondary,
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.Medium
-                                )
+                            Box(
+                                modifier = Modifier
+                                    .size(44.dp)
+                                    .clip(CircleShape)
+                                    .background(Color.White.copy(alpha = 0.08f))
+                                    .clickable(onClick = onSkipNext),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text("⏭", color = Color.White, fontSize = 18.sp)
                             }
-                            else -> {
-                                Text(
-                                    text = "Из истории прослушиваний",
-                                    color = YandexColors.TextMuted,
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.Medium
-                                )
-                            }
-                        }
-
-                        if (detail.bpm != null) {
-                            Text(
-                                text = "${detail.bpm} BPM",
-                                color = YandexColors.TextSecondary,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold
-                            )
                         }
                     }
 
@@ -490,40 +478,24 @@ fun TrackDetailScreen(
                             }
                         }
 
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        Button(
+                            onClick = {
+                                onOpenLyrics(
+                                    detail.primaryArtist,
+                                    detail.title,
+                                    effectiveCover,
+                                    effectiveDurMs,
+                                    followLive && isThisTrackLive
+                                )
+                            },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = YandexColors.Yellow,
+                                contentColor = YandexColors.OnYellow
+                            ),
+                            shape = RoundedCornerShape(50),
+                            modifier = Modifier.fillMaxWidth()
                         ) {
-                            Button(
-                                onClick = {
-                                    onOpenLyrics(
-                                        detail.primaryArtist,
-                                        detail.title,
-                                        effectiveCover,
-                                        effectiveDurMs,
-                                        followLive && isThisTrackLive
-                                    )
-                                },
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = YandexColors.Yellow,
-                                    contentColor = YandexColors.OnYellow
-                                ),
-                                shape = RoundedCornerShape(50),
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                Text("Текст песни", fontWeight = FontWeight.ExtraBold, fontSize = 13.sp)
-                            }
-                            Button(
-                                onClick = { showEditDialog = true },
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = Color.White.copy(alpha = 0.12f),
-                                    contentColor = Color.White
-                                ),
-                                shape = RoundedCornerShape(50),
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                Text("Уточнить трек", fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                            }
+                            Text("Текст песни", fontWeight = FontWeight.ExtraBold, fontSize = 14.sp)
                         }
                     }
                 }
@@ -617,6 +589,25 @@ fun TrackDetailScreen(
                 }
             }
         }
+
+        // Low-priority secondary action tucked neatly at the bottom
+        item {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 4.dp, bottom = 12.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                TextButton(onClick = { showEditDialog = true }) {
+                    Text(
+                        text = "Неверное название или год? Уточнить трек",
+                        color = YandexColors.TextMuted,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
+            }
+        }
     }
 
     if (showEditDialog) {
@@ -701,8 +692,11 @@ private fun FixTrackDialog(
             ) {
                 if (tabIndex == 0) {
                     Text(
-                        text = "Вставь строчку из песни — найдём официальный трек через LRCLIB" +
-                            if (aiEnabled) " или открытую ИИ-модель." else ".",
+                        text = if (aiEnabled) {
+                            "Кнопка «ИИ» сама подтянет текст песни из LRCLIB и определит оригинал. Можно и вручную вставить строчку:"
+                        } else {
+                            "Вставь строчку из песни — найдём официальный трек через LRCLIB."
+                        },
                         color = YandexColors.TextSecondary,
                         fontSize = 12.sp
                     )

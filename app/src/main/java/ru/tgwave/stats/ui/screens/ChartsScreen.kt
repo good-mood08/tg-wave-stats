@@ -22,10 +22,13 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -65,6 +68,17 @@ private enum class ChartMode(val label: String) {
     YEARS("Годы")
 }
 
+private enum class ArtistListScope {
+    TOP,
+    ALL
+}
+
+private enum class ArtistSortMode(val label: String) {
+    TIME("По времени"),
+    PLAYS("По включениям"),
+    ALPHA("А–Я")
+}
+
 @Composable
 fun ChartsScreen(
     state: MainUiState,
@@ -92,6 +106,9 @@ fun ChartsScreen(
         }
     }
     var showMonthPicker by remember { mutableStateOf(false) }
+    var artistScope by remember { mutableStateOf(ArtistListScope.TOP) }
+    var artistSort by remember { mutableStateOf(ArtistSortMode.TIME) }
+    var artistQuery by remember { mutableStateOf("") }
     val today = remember { LocalDate.now() }
     val report = state.report
 
@@ -100,6 +117,24 @@ fun ChartsScreen(
     }
     val maxArtistMinutes = remember(report.topArtists) {
         (report.topArtists.maxOfOrNull { it.listenedMinutes } ?: 1).coerceAtLeast(1)
+    }
+    val allFilteredArtists = remember(report.topArtists, artistQuery, artistSort) {
+        val normQuery = artistQuery.trim().lowercase().replace('ё', 'е')
+        val filtered = if (normQuery.isEmpty()) {
+            report.topArtists
+        } else {
+            report.topArtists.filter {
+                it.artistName.lowercase().replace('ё', 'е').contains(normQuery)
+            }
+        }
+        when (artistSort) {
+            ArtistSortMode.TIME -> filtered
+            ArtistSortMode.PLAYS -> filtered.sortedWith(
+                compareByDescending<ArtistStat> { it.playCount }
+                    .thenByDescending { it.listenedMinutes }
+            )
+            ArtistSortMode.ALPHA -> filtered.sortedBy { it.artistName.lowercase() }
+        }
     }
 
     LazyColumn(
@@ -198,39 +233,177 @@ fun ChartsScreen(
             }
 
             ChartMode.ARTISTS -> {
-                val artists = report.topArtists.take(30)
-                if (artists.isEmpty()) {
+                if (report.topArtists.isEmpty()) {
                     item { EmptyChartPlaceholder() }
                 } else {
+                    // Scope toggle: Топ / Все (N)
                     item {
-                        ArtistPodiumCard(
-                            artists = artists.take(3),
-                            onOpenArtist = onOpenArtist
-                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(50))
+                                .background(YandexColors.Surface)
+                                .padding(4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            ChartTabChip(
+                                text = "Топ",
+                                selected = artistScope == ArtistListScope.TOP,
+                                onClick = { artistScope = ArtistListScope.TOP },
+                                modifier = Modifier.weight(1f)
+                            )
+                            ChartTabChip(
+                                text = "Все (${report.topArtists.size})",
+                                selected = artistScope == ArtistListScope.ALL,
+                                onClick = { artistScope = ArtistListScope.ALL },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
                     }
-                    val rest = artists.drop(3)
-                    if (rest.isNotEmpty()) {
+
+                    if (artistScope == ArtistListScope.TOP) {
+                        val artists = report.topArtists.take(30)
                         item {
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(22.dp))
-                                    .background(YandexColors.Surface)
-                            ) {
-                                rest.forEachIndexed { index, artist ->
-                                    ArtistChartRow(
-                                        rank = index + 4,
-                                        artist = artist,
-                                        relativeRatio = artist.listenedMinutes.toFloat() / maxArtistMinutes.toFloat(),
-                                        onClick = { onOpenArtist(artist.artistName) }
+                            ArtistPodiumCard(
+                                artists = artists.take(3),
+                                onOpenArtist = onOpenArtist
+                            )
+                        }
+                        val rest = artists.drop(3)
+                        if (rest.isNotEmpty()) {
+                            item {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(22.dp))
+                                        .background(YandexColors.Surface)
+                                ) {
+                                    rest.forEachIndexed { index, artist ->
+                                        ArtistChartRow(
+                                            rank = index + 4,
+                                            artist = artist,
+                                            relativeRatio = artist.listenedMinutes.toFloat() / maxArtistMinutes.toFloat(),
+                                            onClick = { onOpenArtist(artist.artistName) }
+                                        )
+                                        if (index < rest.lastIndex) {
+                                            HorizontalDivider(
+                                                modifier = Modifier.padding(start = 102.dp, end = 14.dp),
+                                                thickness = 0.5.dp,
+                                                color = YandexColors.Divider
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        // Search + sort chips for ALL artists (no .take(30) cap!)
+                        item {
+                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                OutlinedTextField(
+                                    value = artistQuery,
+                                    onValueChange = { artistQuery = it },
+                                    placeholder = { Text("Поиск исполнителя…", color = YandexColors.TextMuted) },
+                                    singleLine = true,
+                                    shape = RoundedCornerShape(50),
+                                    colors = OutlinedTextFieldDefaults.colors(
+                                        focusedTextColor = YandexColors.TextPrimary,
+                                        unfocusedTextColor = YandexColors.TextPrimary,
+                                        focusedContainerColor = YandexColors.Surface,
+                                        unfocusedContainerColor = YandexColors.Surface,
+                                        focusedBorderColor = YandexColors.Yellow,
+                                        unfocusedBorderColor = Color.Transparent,
+                                        cursorColor = YandexColors.Yellow
+                                    ),
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    ArtistSortMode.entries.forEach { sortMode ->
+                                        val selected = artistSort == sortMode
+                                        Box(
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(50))
+                                                .background(if (selected) YandexColors.Yellow else YandexColors.Surface)
+                                                .clickable { artistSort = sortMode }
+                                                .padding(horizontal = 12.dp, vertical = 7.dp)
+                                        ) {
+                                            Text(
+                                                text = sortMode.label,
+                                                color = if (selected) YandexColors.OnYellow else YandexColors.TextSecondary,
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        if (allFilteredArtists.isEmpty()) {
+                            item {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(20.dp))
+                                        .background(YandexColors.Surface)
+                                        .padding(24.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = "Никого не найдено по запросу",
+                                        color = YandexColors.TextSecondary,
+                                        fontSize = 14.sp,
+                                        fontWeight = FontWeight.Medium
                                     )
-                                    if (index < rest.lastIndex) {
-                                        HorizontalDivider(
-                                            modifier = Modifier.padding(start = 102.dp, end = 14.dp),
-                                            thickness = 0.5.dp,
-                                            color = YandexColors.Divider
+                                }
+                            }
+                        } else {
+                            itemsIndexed(
+                                items = allFilteredArtists,
+                                key = { idx, a -> "all_${a.artistName}_$idx" }
+                            ) { idx, artist ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(16.dp))
+                                        .background(YandexColors.Surface)
+                                        .clickable { onOpenArtist(artist.artistName) }
+                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
+                                    ArtworkImage(
+                                        imageUrl = artist.imageUrl,
+                                        fallbackTitle = artist.artistName,
+                                        isCircle = true,
+                                        expandable = true,
+                                        expandTitle = artist.artistName,
+                                        expandSubtitle = "Исполнитель",
+                                        modifier = Modifier.size(46.dp)
+                                    )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = artist.artistName,
+                                            color = YandexColors.TextPrimary,
+                                            fontSize = 15.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = "${artist.listenedMinutes} мин • ${artist.playCount}× • ${artist.sharePercent}%",
+                                            color = YandexColors.TextSecondary,
+                                            fontSize = 12.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
                                         )
                                     }
+                                    Text(
+                                        text = "›",
+                                        color = YandexColors.TextMuted,
+                                        fontSize = 18.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
                                 }
                             }
                         }

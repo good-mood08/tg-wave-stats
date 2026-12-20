@@ -275,6 +275,34 @@ class TelegramMediaListenerService : NotificationListenerService() {
         }.getOrDefault(false)
     }
 
+    private fun togglePlayPauseActive(): Boolean {
+        val token = activeSessionToken ?: return false
+        val controller = registeredControllers[token] ?: return false
+        return runCatching {
+            val playing = isPlayingState(controller.playbackState?.state)
+            if (playing) controller.transportControls.pause() else controller.transportControls.play()
+            true
+        }.getOrDefault(false)
+    }
+
+    private fun skipNextActive(): Boolean {
+        val token = activeSessionToken ?: return false
+        val controller = registeredControllers[token] ?: return false
+        return runCatching {
+            controller.transportControls.skipToNext()
+            true
+        }.getOrDefault(false)
+    }
+
+    private fun skipPrevActive(): Boolean {
+        val token = activeSessionToken ?: return false
+        val controller = registeredControllers[token] ?: return false
+        return runCatching {
+            controller.transportControls.skipToPrevious()
+            true
+        }.getOrDefault(false)
+    }
+
     private fun evaluateController(controller: MediaController) {
         val metadata = controller.metadata
         val playbackState = controller.playbackState
@@ -645,6 +673,8 @@ class TelegramMediaListenerService : NotificationListenerService() {
     }
 
     private fun publishLive(tracked: TrackedPlayback) {
+        val nowElapsed = SystemClock.elapsedRealtime()
+        val pos = computeCurrentPositionMs(tracked)
         repository.updateLiveNowPlaying(
             LiveNowPlaying(
                 title = tracked.title,
@@ -652,7 +682,9 @@ class TelegramMediaListenerService : NotificationListenerService() {
                 packageName = tracked.packageName,
                 durationMs = tracked.durationMs,
                 accumulatedMs = tracked.baseListenedMs + currentAccumulatedMs(tracked),
-                positionMs = computeCurrentPositionMs(tracked),
+                positionMs = pos,
+                positionTimestampElapsedMs = nowElapsed,
+                playbackSpeed = tracked.playbackSpeed.takeIf { it > 0f } ?: 1f,
                 isPlaying = tracked.isPlaying,
                 coverBitmap = tracked.coverBitmap,
                 coverUrl = tracked.remoteCoverUrl,
@@ -743,6 +775,18 @@ class TelegramMediaListenerService : NotificationListenerService() {
 
         fun seekCurrentPlayback(positionMs: Long): Boolean {
             return activeInstance?.seekActiveController(positionMs) ?: false
+        }
+
+        fun togglePlayPause(): Boolean {
+            return activeInstance?.togglePlayPauseActive() ?: false
+        }
+
+        fun skipToNext(): Boolean {
+            return activeInstance?.skipNextActive() ?: false
+        }
+
+        fun skipToPrevious(): Boolean {
+            return activeInstance?.skipPrevActive() ?: false
         }
 
         fun ensureServiceBound(context: Context, forceToggle: Boolean = false) {
