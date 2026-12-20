@@ -58,6 +58,7 @@ import ru.tgwave.stats.ui.ChartSection
 import ru.tgwave.stats.ui.MainUiState
 import ru.tgwave.stats.ui.components.ArtworkImage
 import ru.tgwave.stats.ui.components.ReleaseErasCard
+import ru.tgwave.stats.ui.components.eraColorForYear
 import ru.tgwave.stats.ui.theme.YandexColors
 import java.time.LocalDate
 
@@ -109,6 +110,7 @@ fun ChartsScreen(
     var artistScope by remember { mutableStateOf(ArtistListScope.TOP) }
     var artistSort by remember { mutableStateOf(ArtistSortMode.TIME) }
     var artistQuery by remember { mutableStateOf("") }
+    var yearsAscending by remember { mutableStateOf(true) }
     val today = remember { LocalDate.now() }
     val report = state.report
 
@@ -135,6 +137,18 @@ fun ChartsScreen(
             )
             ArtistSortMode.ALPHA -> filtered.sortedBy { it.artistName.lowercase() }
         }
+    }
+    val datedGroups = remember(report.topTracks, yearsAscending) {
+        val grouped = report.topTracks
+            .filter { it.releaseYear != null }
+            .groupBy { it.releaseYear!! }
+            .entries
+        val ordered = if (yearsAscending) {
+            grouped.sortedBy { it.key }
+        } else {
+            grouped.sortedByDescending { it.key }
+        }
+        ordered.map { it.key to it.value.sortedByDescending { t -> t.listenedMinutes } }
     }
 
     LazyColumn(
@@ -437,36 +451,141 @@ fun ChartsScreen(
                         onOpenTrack = onOpenTrack
                     )
                 }
-                val datedTracks = report.topTracks.filter { it.releaseYear != null }.sortedBy { it.releaseYear }
-                if (datedTracks.isNotEmpty()) {
+                if (datedGroups.isNotEmpty()) {
                     item {
-                        Column(
+                        Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(22.dp))
-                                .background(YandexColors.Surface)
-                                .padding(vertical = 8.dp)
+                                .padding(horizontal = 4.dp, vertical = 2.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                text = "Треки по годам релиза",
+                                text = "Хроника треков",
                                 style = MaterialTheme.typography.titleLarge,
-                                color = YandexColors.TextPrimary,
-                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+                                color = YandexColors.TextPrimary
                             )
-                            datedTracks.take(25).forEachIndexed { index, track ->
-                                TrackChartRow(
-                                    rank = track.releaseYear ?: (index + 1),
-                                    track = track,
-                                    relativeRatio = track.listenedMinutes.toFloat() / maxTrackMinutes.toFloat(),
-                                    rankWidthDp = 46,
-                                    onClick = { onOpenTrack(track.artistName, track.title) }
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(50))
+                                    .background(YandexColors.Surface)
+                                    .clickable { yearsAscending = !yearsAscending }
+                                    .padding(horizontal = 12.dp, vertical = 6.dp)
+                            ) {
+                                Text(
+                                    text = if (yearsAscending) "От ранних ↑" else "От новых ↓",
+                                    color = YandexColors.Yellow,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold
                                 )
-                                if (index < datedTracks.take(25).lastIndex) {
-                                    HorizontalDivider(
-                                        modifier = Modifier.padding(start = 114.dp, end = 14.dp),
-                                        thickness = 0.5.dp,
-                                        color = YandexColors.Divider
+                            }
+                        }
+                    }
+
+                    itemsIndexed(
+                        items = datedGroups,
+                        key = { _, (year, _) -> "chronicle_$year" }
+                    ) { index, (year, tracksInYear) ->
+                        val eraCol = eraColorForYear(year)
+                        val isFirst = index == 0
+                        val isLast = index == datedGroups.lastIndex
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.Top
+                        ) {
+                            // Vertical chronological spine
+                            Column(
+                                modifier = Modifier.width(56.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally
+                            ) {
+                                Text(
+                                    text = year.toString(),
+                                    color = eraCol,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Black,
+                                    modifier = Modifier.padding(top = 8.dp)
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .size(10.dp)
+                                        .clip(CircleShape)
+                                        .background(eraCol)
+                                )
+                                if (!isLast) {
+                                    Box(
+                                        modifier = Modifier
+                                            .width(2.dp)
+                                            .height((tracksInYear.size * 58).coerceAtLeast(40).dp)
+                                            .background(
+                                                Brush.verticalGradient(
+                                                    listOf(eraCol.copy(alpha = 0.7f), Color.White.copy(alpha = 0.14f))
+                                                )
+                                            )
                                     )
+                                } else if (!isFirst) {
+                                    Spacer(modifier = Modifier.height(12.dp))
+                                }
+                            }
+
+                            // Year exhibit card with tracks & album covers
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .padding(bottom = 10.dp)
+                                    .clip(RoundedCornerShape(18.dp))
+                                    .background(YandexColors.Surface)
+                                    .border(1.dp, eraCol.copy(alpha = 0.22f), RoundedCornerShape(18.dp))
+                                    .padding(vertical = 4.dp)
+                            ) {
+                                tracksInYear.forEachIndexed { tIdx, track ->
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable { onOpenTrack(track.artistName, track.title) }
+                                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        ArtworkImage(
+                                            imageUrl = track.coverUrl ?: track.artistImageUrl,
+                                            fallbackTitle = track.artistName,
+                                            cornerRadius = 9.dp,
+                                            expandable = true,
+                                            expandTitle = track.title,
+                                            expandSubtitle = track.artistName,
+                                            modifier = Modifier.size(44.dp)
+                                        )
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = track.title,
+                                                color = YandexColors.TextPrimary,
+                                                fontSize = 14.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Text(
+                                                text = "${track.artistName} • ${track.listenedMinutes} мин",
+                                                color = YandexColors.TextSecondary,
+                                                fontSize = 11.sp,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                        Text(
+                                            text = "›",
+                                            color = YandexColors.TextMuted,
+                                            fontSize = 17.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                    if (tIdx < tracksInYear.lastIndex) {
+                                        HorizontalDivider(
+                                            modifier = Modifier.padding(start = 66.dp, end = 12.dp),
+                                            thickness = 0.5.dp,
+                                            color = YandexColors.Divider
+                                        )
+                                    }
                                 }
                             }
                         }

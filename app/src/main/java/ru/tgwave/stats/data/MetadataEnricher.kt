@@ -8,6 +8,7 @@ import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import ru.tgwave.stats.domain.GenreMapper
+import ru.tgwave.stats.domain.TelegramMetadataCleaner
 import ru.tgwave.stats.service.BackgroundJobs
 import java.net.HttpURLConnection
 import java.net.URL
@@ -43,6 +44,14 @@ class MetadataEnricher(
         val catalogName: String?,
         val photoUrl: String?,
         val genres: List<String>
+    )
+
+    private data class PrefixArtistSplit(
+        val catalogArtist: String,
+        val remainingTitle: String,
+        val photoUrl: String?,
+        val genres: List<String>,
+        val isHighConfidence: Boolean
     )
 
     private data class CandidateMatch(
@@ -86,7 +95,8 @@ class MetadataEnricher(
             val isFresh = cached != null && (
                 (cached.isVerified && !cached.coverUrl.isNullOrBlank()) ||
                     (cached.releaseYear != null && !cached.coverUrl.isNullOrBlank() && cached.bpm != null) ||
-                    (System.currentTimeMillis() - cached.updatedAt < 6L * 3_600_000L && cached.releaseYear != null)
+                    (System.currentTimeMillis() - cached.updatedAt < 6L * 3_600_000L && cached.releaseYear != null) ||
+                    (isUnknownArtist && !cached.canonicalArtist.isNullOrBlank() && System.currentTimeMillis() - cached.updatedAt < 3_600_000L)
                 )
             if (isFresh && cached != null) {
                 return@withContext EnrichedTrackInfo(
@@ -181,30 +191,71 @@ class MetadataEnricher(
         isUnknownArtist: Boolean,
         allowAiFallback: Boolean
     ): EnrichedTrackInfo {
-        var pass = executeCatalogSearch(rawArtist, rawTitle, isUnknownArtist)
+        val effectiveTitle = if (!isUnknownArtist) {
+            TelegramMetadataCleaner.stripLeadingArtistFromTitle(rawTitle, rawArtist)
+        } else {
+            rawTitle
+        }
+        var pass = executeCatalogSearch(rawArtist, effectiveTitle, isUnknownArtist)
 
         // Swapped (title, artist) fallback for Telegram files formatted as "Title - Artist"
         val bestInitialScore = pass.candidates.maxOfOrNull { it.score } ?: 0f
-        if (!isUnknownArtist && bestInitialScore < 0.72f && rawTitle.isNotBlank()) {
-            val swapped = executeCatalogSearch(rawTitle, rawArtist, isUnknownArtist = false)
+        if (!isUnknownArtist && bestInitialScore < 0.72f && effectiveTitle.isNotBlank()) {
+            val swapped = executeCatalogSearch(effectiveTitle, rawArtist, isUnknownArtist = false)
             val bestSwappedScore = swapped.candidates.maxOfOrNull { it.score } ?: 0f
             if (bestSwappedScore >= 0.74f && bestSwappedScore > bestInitialScore + 0.08f) {
                 pass = swapped
             }
         }
 
+        // Prefix artist split when artist is unknown and rawTitle contains "Artist Title" without a dash
+        var prefixSplitArtist: String? = null
+        var prefixSplitTitle: String? = null
+        var prefixExtraPhoto: String? = null
+        var prefixExtraGenres: List<String> = emptyList()
+        if (isUnknownArtist && bestInitialScore < 0.75f) {
+            val split = detectArtistPrefixSplit(effectiveTitle)
+            if (split != null) {
+                val splitPass = executeCatalogSearch(split.catalogArtist, split.remainingTitle, isUnknownArtist = false)
+                val bestSplitScore = splitPass.candidates.maxOfOrNull { it.score } ?: 0f
+                if (bestSplitScore >= 0.72f) {
+                    pass = splitPass
+                    prefixSplitArtist = split.catalogArtist
+                    prefixSplitTitle = split.remainingTitle
+                    prefixExtraPhoto = split.photoUrl
+                    prefixExtraGenres = split.genres
+                } else if (split.isHighConfidence) {
+                    prefixSplitArtist = split.catalogArtist
+                    prefixSplitTitle = split.remainingTitle
+                    prefixExtraPhoto = split.photoUrl
+                    prefixExtraGenres = split.genres
+                }
+            }
+        }
+
         val strongCandidates = pass.candidates.filter { it.score >= 0.70f }.sortedByDescending { it.score }
         var isVerified = strongCandidates.any { it.score >= 0.75f }
         var finalCandidates = strongCandidates
-        var extraGenres = pass.artistGenres
-        var extraArtistImg = pass.artistPhoto
+        var extraGenres = pass.artistGenres + prefixExtraGenres
+        var extraArtistImg = pass.artistPhoto ?: prefixExtraPhoto
 
         // Extreme fallback: optional open-source LLM (disabled by default in Settings)
         // Automatically pulls a lyrics snippet from LRCLIB to help identify messy/banned tracks
         var aiHint: AiResolvedTrack? = null
         if (!isVerified && allowAiFallback && aiResolver.isEnabled()) {
-            val autoSnippet = runCatching { lyricsRepo.findLyricsSnippet(rawArtist, rawTitle) }.getOrNull()
-            aiHint = aiResolver.resolveTrack(rawArtist, rawTitle, lyricsSnippet = autoSnippet)
+            val aiArtist = prefixSplitArtist ?: rawArtist
+            val aiTitle = prefixSplitTitle ?: effectiveTitle
+            val autoSnippet = runCatching { lyricsRepo.findLyricsSnippet(aiArtist, aiTitle) }.getOrNull()
+            val partialHints = pass.candidates
+                .sortedByDescending { it.score }
+                .take(5)
+                .map { "${it.source}: ${it.artist} — ${it.title} (${it.releaseYear ?: "?"})" }
+            aiHint = aiResolver.resolveTrack(
+                rawArtist = aiArtist,
+                rawTitle = aiTitle,
+                lyricsSnippet = autoSnippet,
+                catalogHints = partialHints
+            )
             if (aiHint != null) {
                 val followUp = executeCatalogSearch(aiHint.artist, aiHint.title, isUnknownArtist = false)
                 val followStrong = followUp.candidates.filter { it.score >= 0.68f }.sortedByDescending { it.score }
@@ -222,13 +273,15 @@ class MetadataEnricher(
         val canonicalArtist = when {
             officialPick != null && officialPick.score >= 0.75f -> officialPick.artist
             aiHint != null -> aiHint.artist
+            prefixSplitArtist != null -> prefixSplitArtist
             isUnknownArtist -> null
             else -> rawArtist
         }
         val canonicalTitle = when {
             officialPick != null && officialPick.score >= 0.75f -> officialPick.title
             aiHint != null -> aiHint.title
-            else -> rawTitle
+            prefixSplitTitle != null -> prefixSplitTitle
+            else -> effectiveTitle
         }
 
         // Fetch Deezer BPM & exact release date for the best Deezer match
@@ -879,6 +932,189 @@ class MetadataEnricher(
         }
     }
 
+    private fun detectArtistPrefixSplit(rawTitle: String): PrefixArtistSplit? {
+        val cleaned = stripNoise(rawTitle).ifBlank { rawTitle.trim() }
+        val words = cleaned.split(Regex("\\s+")).filter { it.isNotBlank() }
+        if (words.size < 2) return null
+
+        val trailingConnectorWords = setOf(
+            "и", "в", "во", "на", "с", "со", "к", "по", "из", "у", "о", "об", "от", "до",
+            "за", "под", "над", "при", "без", "для", "the", "a", "an", "of", "and", "in",
+            "on", "to", "for", "with", "by"
+        )
+        val genericSingleWords = setOf(
+            "мой", "моя", "мое", "мои", "твой", "твоя", "я", "ты", "мы", "вы", "он", "она",
+            "они", "не", "ни", "как", "что", "где", "про", "все", "это", "тут", "там", "без",
+            "над", "под", "раз", "два", "три", "the", "you", "love", "my", "all", "new", "one", "two"
+        )
+
+        for (prefixLen in min(4, words.size - 1) downTo 1) {
+            val prefixWords = words.subList(0, prefixLen)
+            val lastWord = normalizeWords(prefixWords.last())
+            if (lastWord in trailingConnectorWords) continue
+            val prefix = prefixWords.joinToString(" ")
+            val normPrefix = normalizeWords(prefix)
+            if (normPrefix.isBlank()) continue
+            if (prefixLen == 1 && (normPrefix.length < 3 || normPrefix in genericSingleWords)) continue
+            val remainder = words.subList(prefixLen, words.size)
+                .joinToString(" ")
+                .trimStart(' ', '-', '–', '—', ':', '|', '/', '.', ',')
+                .trim()
+            if (remainder.length < 2 || remainder.none { it.isLetterOrDigit() }) continue
+
+            val match = findExactCatalogArtist(prefix, normPrefix, prefixLen, remainder.length)
+            if (match != null) {
+                return PrefixArtistSplit(
+                    catalogArtist = match.catalogName ?: prefix,
+                    remainingTitle = remainder,
+                    photoUrl = match.photoUrl,
+                    genres = match.genres,
+                    isHighConfidence = match.isHighConfidence && remainder.length >= 3
+                )
+            }
+        }
+        return null
+    }
+
+    private data class ExactArtistResult(
+        val catalogName: String?,
+        val photoUrl: String?,
+        val genres: List<String>,
+        val isHighConfidence: Boolean
+    )
+
+    private fun findExactCatalogArtist(
+        prefix: String,
+        normPrefix: String,
+        prefixLen: Int,
+        remainderLen: Int
+    ): ExactArtistResult? {
+        val encoded = try {
+            URLEncoder.encode(prefix, "UTF-8")
+        } catch (_: Throwable) {
+            return null
+        }
+
+        // 1. Yandex suggest
+        try {
+            val suggestJson = fetchJson("https://api.music.yandex.net/search/suggest?part=$encoded", timeoutMs = 4000)
+            val best = suggestJson?.optJSONObject("result")?.optJSONObject("best")
+            if (best != null && best.optString("type") == "artist") {
+                val obj = best.optJSONObject("result")
+                if (obj != null) {
+                    val parsed = parseYandexArtistObject(obj)
+                    if (!parsed.catalogName.isNullOrBlank() && normalizeWords(parsed.catalogName) == normPrefix) {
+                        return ExactArtistResult(
+                            catalogName = parsed.catalogName,
+                            photoUrl = parsed.photoUrl,
+                            genres = parsed.genres,
+                            isHighConfidence = (prefixLen >= 2 || remainderLen >= 4)
+                        )
+                    }
+                }
+            }
+        } catch (_: Throwable) {
+        }
+
+        // 2. Yandex artist search
+        try {
+            val searchJson = fetchJson("https://api.music.yandex.net/search?text=$encoded&type=artist&page=0", timeoutMs = 4000)
+            val artistsObj = searchJson?.optJSONObject("result")?.optJSONObject("artists")
+            val results = artistsObj?.optJSONArray("results")
+            val total = artistsObj?.optInt("total", results?.length() ?: 0) ?: 0
+            if (results != null) {
+                for (i in 0 until min(results.length(), 3)) {
+                    val obj = results.optJSONObject(i) ?: continue
+                    val parsed = parseYandexArtistObject(obj)
+                    if (!parsed.catalogName.isNullOrBlank() && normalizeWords(parsed.catalogName) == normPrefix) {
+                        return ExactArtistResult(
+                            catalogName = parsed.catalogName,
+                            photoUrl = parsed.photoUrl,
+                            genres = parsed.genres,
+                            isHighConfidence = (prefixLen >= 2 || (i == 0 && total <= 5))
+                        )
+                    }
+                }
+            }
+        } catch (_: Throwable) {
+        }
+
+        // 3. Deezer artist search
+        try {
+            val dzJson = fetchJson("https://api.deezer.com/search/artist?q=$encoded&limit=5", timeoutMs = 4000)
+            val data = dzJson?.optJSONArray("data")
+            if (data != null) {
+                val minFans = if (prefixLen >= 2) 5 else 500
+                for (i in 0 until min(data.length(), 5)) {
+                    val obj = data.optJSONObject(i) ?: continue
+                    val name = obj.optString("name", "").trim()
+                    val nbFan = obj.optInt("nb_fan", 0)
+                    if (name.isNotBlank() && normalizeWords(name) == normPrefix && nbFan >= minFans) {
+                        val photo = obj.optString("picture_xl").takeIf { it.isNotBlank() }
+                            ?: obj.optString("picture_big").takeIf { it.isNotBlank() }
+                        return ExactArtistResult(
+                            catalogName = name,
+                            photoUrl = photo,
+                            genres = emptyList(),
+                            isHighConfidence = (prefixLen >= 2 || nbFan >= 1000)
+                        )
+                    }
+                }
+            }
+        } catch (_: Throwable) {
+        }
+
+        // 4. iTunes RU artist search (multi-word prefixes only)
+        if (prefixLen >= 2) {
+            try {
+                val itJson = fetchJson(
+                    "https://itunes.apple.com/search?entity=musicArtist&country=RU&limit=5&term=$encoded",
+                    timeoutMs = 4000
+                )
+                val results = itJson?.optJSONArray("results")
+                if (results != null) {
+                    for (i in 0 until min(results.length(), 5)) {
+                        val obj = results.optJSONObject(i) ?: continue
+                        val name = obj.optString("artistName", "").trim()
+                        if (name.isNotBlank() && normalizeWords(name) == normPrefix) {
+                            val genre = obj.optString("primaryGenreName", "").takeIf { it.isNotBlank() }
+                            return ExactArtistResult(
+                                catalogName = name,
+                                photoUrl = null,
+                                genres = listOfNotNull(genre),
+                                isHighConfidence = true
+                            )
+                        }
+                    }
+                }
+            } catch (_: Throwable) {
+            }
+        }
+
+        return null
+    }
+
+    private fun removeArtistFromTitle(rawTitle: String, candArtists: List<String>): String {
+        val normRaw = normalizeWords(rawTitle)
+        if (normRaw.isBlank()) return ""
+        val rawLatin = isMostlyLatin(normRaw)
+        val rawCyr = hasCyrillic(normRaw)
+        for (cand in candArtists) {
+            val variants = linkedSetOf(normalizeWords(cand))
+            if (rawCyr && isMostlyLatin(cand)) variants.add(normalizeWords(transliterateLatinToCyrillic(cand)))
+            if (rawLatin && hasCyrillic(cand)) variants.add(normalizeWords(transliterateCyrillicToLatin(cand)))
+            for (normC in variants) {
+                if (normC.length < 3) continue
+                when {
+                    normRaw.startsWith("$normC ") -> return normRaw.removePrefix("$normC ").trim()
+                    normRaw.endsWith(" $normC") -> return normRaw.removeSuffix(" $normC").trim()
+                    " $normC " in normRaw -> return normRaw.replace(" $normC ", " ").replace(Regex("\\s+"), " ").trim()
+                }
+            }
+        }
+        return ""
+    }
+
     private fun scoreCandidate(
         rawTitle: String,
         strippedTitle: String,
@@ -900,16 +1136,37 @@ class MetadataEnricher(
             return null
         }
 
-        val titleScore = max(
+        val residualTitle = removeArtistFromTitle(strippedTitle, candArtists)
+        val titleScore = maxOf(
             titleSimilarity(strippedTitle, candTitle),
-            titleSimilarity(rawTitle, candTitle)
+            titleSimilarity(rawTitle, candTitle),
+            if (residualTitle.isNotBlank()) titleSimilarity(residualTitle, candTitle) else 0f,
+            if (isUnknownArtist) titleSimilarity(strippedTitle, "${candArtists.first()} $candTitle") else 0f
         )
 
         val artistScore = if (isUnknownArtist) {
             val haystack = normalizeWords(rawTitle)
+            val hayTokens = haystack.split(' ').filter { it.isNotBlank() }
             candArtists.maxOf { cand ->
                 val normC = normalizeWords(cand)
-                if (normC.length >= 3 && normC in haystack) 0.90f else 0f
+                if (normC.length < 3) {
+                    0f
+                } else if (haystack == normC || haystack.startsWith("$normC ") || haystack.endsWith(" $normC") || " $normC " in haystack) {
+                    0.95f
+                } else if (normC in haystack) {
+                    0.90f
+                } else {
+                    val candTokens = normC.split(' ').filter { it.length >= 2 }
+                    if (candTokens.isNotEmpty() && candTokens.all { t1 ->
+                            val f1 = phoneticFold(t1)
+                            hayTokens.any { t2 -> levenshteinSimilarity(f1, phoneticFold(t2)) >= 0.80f }
+                        }
+                    ) {
+                        0.86f
+                    } else {
+                        0f
+                    }
+                }
             }
         } else {
             candArtists.maxOf { cand -> artistSimilarity(cand, artistTargets) }
@@ -919,7 +1176,11 @@ class MetadataEnricher(
         if (!isUnknownArtist && artistScore < 0.55f) return null
         if (isUnknownArtist && artistScore < 0.85f) return null
 
-        var total = if (isUnknownArtist) titleScore else (titleScore * 0.58f + artistScore * 0.42f)
+        var total = if (isUnknownArtist) {
+            titleScore * 0.55f + artistScore * 0.45f
+        } else {
+            titleScore * 0.58f + artistScore * 0.42f
+        }
 
         // Modifier mismatch penalties (avoid remix/slowed/live when user listened to studio original)
         if (!wantMods.remix && candMods.remix) total -= 0.24f

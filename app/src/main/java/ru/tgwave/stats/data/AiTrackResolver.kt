@@ -13,6 +13,14 @@ import ru.tgwave.stats.domain.GenreMapper
 import java.net.HttpURLConnection
 import java.net.URL
 
+data class AiProviderPreset(
+    val id: String,
+    val label: String,
+    val defaultUrl: String,
+    val defaultModel: String,
+    val keyPageUrl: String?
+)
+
 data class AiSettings(
     val enabled: Boolean = false,
     val preset: String = PRESET_OPENROUTER,
@@ -23,6 +31,10 @@ data class AiSettings(
     companion object {
         const val PRESET_OPENROUTER = "openrouter"
         const val PRESET_GROQ = "groq"
+        const val PRESET_CEREBRAS = "cerebras"
+        const val PRESET_MISTRAL = "mistral"
+        const val PRESET_DEEPSEEK = "deepseek"
+        const val PRESET_YANDEX = "yandex"
         const val PRESET_CUSTOM = "custom"
 
         const val OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
@@ -30,6 +42,62 @@ data class AiSettings(
 
         const val GROQ_URL = "https://api.groq.com/openai/v1/chat/completions"
         const val GROQ_MODEL = "llama-3.3-70b-versatile"
+
+        val allPresets: List<AiProviderPreset> = listOf(
+            AiProviderPreset(
+                id = PRESET_OPENROUTER,
+                label = "OpenRouter (free)",
+                defaultUrl = OPENROUTER_URL,
+                defaultModel = OPENROUTER_MODEL,
+                keyPageUrl = "https://openrouter.ai/settings/keys"
+            ),
+            AiProviderPreset(
+                id = PRESET_GROQ,
+                label = "Groq (Llama)",
+                defaultUrl = GROQ_URL,
+                defaultModel = GROQ_MODEL,
+                keyPageUrl = "https://console.groq.com/keys"
+            ),
+            AiProviderPreset(
+                id = PRESET_CEREBRAS,
+                label = "Cerebras (free)",
+                defaultUrl = "https://api.cerebras.ai/v1/chat/completions",
+                defaultModel = "llama-3.3-70b",
+                keyPageUrl = "https://cloud.cerebras.ai/"
+            ),
+            AiProviderPreset(
+                id = PRESET_MISTRAL,
+                label = "Mistral (free)",
+                defaultUrl = "https://api.mistral.ai/v1/chat/completions",
+                defaultModel = "mistral-small-latest",
+                keyPageUrl = "https://console.mistral.ai/api-keys"
+            ),
+            AiProviderPreset(
+                id = PRESET_DEEPSEEK,
+                label = "DeepSeek",
+                defaultUrl = "https://api.deepseek.com/v1/chat/completions",
+                defaultModel = "deepseek-chat",
+                keyPageUrl = "https://platform.deepseek.com/api_keys"
+            ),
+            AiProviderPreset(
+                id = PRESET_YANDEX,
+                label = "YandexGPT",
+                defaultUrl = "https://llm.api.cloud.yandex.net/v1/chat/completions",
+                defaultModel = "gpt://<folder_id>/yandexgpt-lite/latest",
+                keyPageUrl = "https://yandex.cloud/ru/docs/foundation-models/quickstart"
+            ),
+            AiProviderPreset(
+                id = PRESET_CUSTOM,
+                label = "Свой URL",
+                defaultUrl = "",
+                defaultModel = "",
+                keyPageUrl = null
+            )
+        )
+
+        fun presetById(id: String): AiProviderPreset {
+            return allPresets.firstOrNull { it.id == id } ?: allPresets.first()
+        }
     }
 }
 
@@ -40,6 +108,98 @@ data class AiResolvedTrack(
     val genre: String?,
     val confidence: Float
 )
+
+data class UnresolvedTrackItem(
+    val primaryArtist: String,
+    val title: String,
+    val genre: String,
+    val releaseYear: Int?,
+    val hasCover: Boolean
+)
+
+data class BatchResolvedTrack(
+    val id: Int,
+    val artist: String,
+    val title: String,
+    val releaseYear: Int?,
+    val genre: String?
+)
+
+object BatchAiPromptHelper {
+
+    fun buildPrompt(items: List<UnresolvedTrackItem>): String {
+        val allowedGenres = GenreMapper.allBaseGenres.joinToString(", ")
+        val listBlock = items.take(40).mapIndexed { idx, item ->
+            "${idx + 1} | ${item.primaryArtist} | ${item.title}"
+        }.joinToString("\n")
+        return """
+            Помоги распознать треки из Telegram (формат строки: id | текущий_артист | текущее_название).
+            Для каждого трека, в котором ты уверен:
+            1) Если артист и название склеены в одном поле — раздели их.
+            2) Верни официальное имя артиста и название трека (не кавер, не караоке, не ремастер).
+            3) Укажи год САМОГО ПЕРВОГО оригинального релиза (или null, если не уверен).
+            4) Выбери ровно один жанр из списка: $allowedGenres.
+            Если трек не уверенно распознаётся или это редкий/локальный файл — просто пропусти его.
+
+            Верни ТОЛЬКО JSON-массив без лишнего текста, например:
+            [{"id":1,"artist":"Кино","title":"Группа крови","year":1988,"genre":"Рок"}]
+
+            Список треков:
+            $listBlock
+        """.trimIndent()
+    }
+
+    fun parseResponse(raw: String): List<BatchResolvedTrack> {
+        return try {
+            var cleaned = raw.trim()
+            cleaned = cleaned.replace(Regex("```(?:json|JSON)?"), "").replace("```", "").trim()
+            val jsonSlice = run {
+                val arrStart = cleaned.indexOf('[')
+                val arrEnd = cleaned.lastIndexOf(']')
+                if (arrStart >= 0 && arrEnd > arrStart) {
+                    cleaned.substring(arrStart, arrEnd + 1)
+                } else {
+                    val objStart = cleaned.indexOf('{')
+                    val objEnd = cleaned.lastIndexOf('}')
+                    if (objStart >= 0 && objEnd > objStart) {
+                        "[${cleaned.substring(objStart, objEnd + 1)}]"
+                    } else {
+                        return emptyList()
+                    }
+                }
+            }
+            val noTrailingCommas = jsonSlice.replace(Regex(",\\s*([}\\]])"), "$1")
+            val arr = JSONArray(noTrailingCommas)
+            val result = mutableListOf<BatchResolvedTrack>()
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val id = obj.optInt("id", -1)
+                val artist = obj.optString("artist", "").trim()
+                val title = obj.optString("title", "").trim()
+                if (id <= 0 || artist.isBlank() || title.isBlank()) continue
+                if (artist.equals("Неизвестный артист", ignoreCase = true)) continue
+                val year = if (!obj.isNull("year")) {
+                    obj.optInt("year", 0).takeIf { it in 1950..2030 }
+                } else {
+                    null
+                }
+                val rawGenre = if (!obj.isNull("genre")) obj.optString("genre", "").trim() else ""
+                result.add(
+                    BatchResolvedTrack(
+                        id = id,
+                        artist = artist,
+                        title = title,
+                        releaseYear = year,
+                        genre = rawGenre.takeIf { it.isNotBlank() }
+                    )
+                )
+            }
+            result
+        } catch (_: Throwable) {
+            emptyList()
+        }
+    }
+}
 
 class AiTrackResolver(context: Context) {
 
@@ -55,16 +215,14 @@ class AiTrackResolver(context: Context) {
     }
 
     fun updateSettings(newSettings: AiSettings) {
-        val normalized = when (newSettings.preset) {
-            AiSettings.PRESET_OPENROUTER -> newSettings.copy(
-                baseUrl = newSettings.baseUrl.ifBlank { AiSettings.OPENROUTER_URL },
-                model = newSettings.model.ifBlank { AiSettings.OPENROUTER_MODEL }
+        val presetMeta = AiSettings.presetById(newSettings.preset)
+        val normalized = if (newSettings.preset != AiSettings.PRESET_CUSTOM) {
+            newSettings.copy(
+                baseUrl = newSettings.baseUrl.ifBlank { presetMeta.defaultUrl },
+                model = newSettings.model.ifBlank { presetMeta.defaultModel }
             )
-            AiSettings.PRESET_GROQ -> newSettings.copy(
-                baseUrl = newSettings.baseUrl.ifBlank { AiSettings.GROQ_URL },
-                model = newSettings.model.ifBlank { AiSettings.GROQ_MODEL }
-            )
-            else -> newSettings
+        } else {
+            newSettings
         }
         prefs.edit()
             .putBoolean(KEY_ENABLED, normalized.enabled)
@@ -79,7 +237,8 @@ class AiTrackResolver(context: Context) {
     suspend fun resolveTrack(
         rawArtist: String,
         rawTitle: String,
-        lyricsSnippet: String? = null
+        lyricsSnippet: String? = null,
+        catalogHints: List<String> = emptyList()
     ): AiResolvedTrack? = withContext(Dispatchers.IO) {
         val cfg = _settings.value
         if (!cfg.enabled || cfg.baseUrl.isBlank() || cfg.model.isBlank() || cfg.apiKey.isBlank()) {
@@ -88,19 +247,23 @@ class AiTrackResolver(context: Context) {
 
         val allowedGenres = GenreMapper.allBaseGenres.joinToString(", ")
         val systemPrompt = """
-            You identify songs from messy/transliterated Telegram audio filenames or short lyrics snippets.
+            You identify songs from messy/transliterated Telegram audio metadata, weak catalog candidates, and optional lyrics snippets.
             Return ONLY a valid compact JSON object (no markdown fences, no commentary) with keys:
             {"artist":"official artist name","title":"official song title","year":1999,"genre":"one of allowed genres","confidence":0.0}
             Allowed genres: $allowedGenres.
             If unsure or if it could be a cover/wrong song, set confidence below 0.5 and year to null.
-            Always use the original earliest release year, never a remaster or compilation year.
+            Always return the original earliest release year, never a remaster or compilation year.
         """.trimIndent()
 
         val userPrompt = buildString {
             append("raw_artist: ").append(rawArtist.trim()).append('\n')
             append("raw_title: ").append(rawTitle.trim())
+            if (catalogHints.isNotEmpty()) {
+                append("\ncatalog_candidates:\n")
+                catalogHints.take(5).forEach { append("- ").append(it).append('\n') }
+            }
             if (!lyricsSnippet.isNullOrBlank()) {
-                append("\nlyrics_snippet: ").append(lyricsSnippet.trim().take(320))
+                append("\nlyrics_snippet: ").append(lyricsSnippet.trim().take(360))
             }
         }
 
@@ -120,11 +283,11 @@ class AiTrackResolver(context: Context) {
         try {
             conn.requestMethod = "POST"
             conn.connectTimeout = 7000
-            conn.readTimeout = 10000
+            conn.readTimeout = 12000
             conn.doOutput = true
             conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8")
             conn.setRequestProperty("Authorization", "Bearer ${cfg.apiKey.trim()}")
-            conn.setRequestProperty("User-Agent", "TGWaveStats/1.1")
+            conn.setRequestProperty("User-Agent", "TGWaveStats/1.1.2")
             conn.outputStream.use { out ->
                 out.write(bodyJson.toString().toByteArray(Charsets.UTF_8))
             }
@@ -184,12 +347,13 @@ class AiTrackResolver(context: Context) {
     }
 
     private fun loadSettings(): AiSettings {
-        val preset = prefs.getString(KEY_PRESET, AiSettings.PRESET_OPENROUTER) ?: AiSettings.PRESET_OPENROUTER
-        val defaultUrl = if (preset == AiSettings.PRESET_GROQ) AiSettings.GROQ_URL else AiSettings.OPENROUTER_URL
-        val defaultModel = if (preset == AiSettings.PRESET_GROQ) AiSettings.GROQ_MODEL else AiSettings.OPENROUTER_MODEL
+        val presetId = prefs.getString(KEY_PRESET, AiSettings.PRESET_OPENROUTER) ?: AiSettings.PRESET_OPENROUTER
+        val meta = AiSettings.presetById(presetId)
+        val defaultUrl = meta.defaultUrl.ifBlank { AiSettings.OPENROUTER_URL }
+        val defaultModel = meta.defaultModel.ifBlank { AiSettings.OPENROUTER_MODEL }
         return AiSettings(
             enabled = prefs.getBoolean(KEY_ENABLED, false),
-            preset = preset,
+            preset = presetId,
             baseUrl = prefs.getString(KEY_BASE_URL, defaultUrl) ?: defaultUrl,
             model = prefs.getString(KEY_MODEL, defaultModel) ?: defaultModel,
             apiKey = prefs.getString(KEY_API_KEY, "") ?: ""

@@ -33,12 +33,19 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import ru.tgwave.stats.data.AiSettings
+import ru.tgwave.stats.data.BatchAiPromptHelper
+import ru.tgwave.stats.data.UnresolvedTrackItem
 import ru.tgwave.stats.service.OemBackgroundHelper
+import java.net.URLEncoder
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -66,6 +73,7 @@ fun SettingsScreen(
     onOpenMiuiBattery: () -> Unit = {},
     onRequestAudioPermission: () -> Unit,
     onUpdateAiSettings: (AiSettings) -> Unit = {},
+    onApplyBatchAiResponse: (String) -> Unit = {},
     onRebindService: () -> Unit,
     onRefreshEnrichments: () -> Unit,
     onExportCsv: () -> Unit,
@@ -78,6 +86,7 @@ fun SettingsScreen(
     var confirmClearAll by remember { mutableStateOf(false) }
     var devExpanded by remember { mutableStateOf(false) }
     var aiExpanded by remember { mutableStateOf(false) }
+    var poolExpanded by remember { mutableStateOf(state.unresolvedTracks.isNotEmpty()) }
 
     LazyColumn(
         modifier = Modifier
@@ -407,6 +416,17 @@ fun SettingsScreen(
             }
         }
 
+        // Free keyless batch AI pool for unresolved tracks
+        item {
+            UnresolvedPoolCard(
+                items = state.unresolvedTracks,
+                isBusy = state.isBusy,
+                expanded = poolExpanded,
+                onToggleExpanded = { poolExpanded = !poolExpanded },
+                onApplyResponse = onApplyBatchAiResponse
+            )
+        }
+
         // Optional open-source AI fallback (disabled by default)
         item {
             AiFallbackSettingsCard(
@@ -608,6 +628,260 @@ private fun PermissionChecklistRow(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
+private fun UnresolvedPoolCard(
+    items: List<UnresolvedTrackItem>,
+    isBusy: Boolean,
+    expanded: Boolean,
+    onToggleExpanded: () -> Unit,
+    onApplyResponse: (String) -> Unit
+) {
+    val ctx = LocalContext.current
+    var copiedHint by remember(items.size) { mutableStateOf(false) }
+    var pastedText by remember { mutableStateOf("") }
+
+    val fieldColors = OutlinedTextFieldDefaults.colors(
+        focusedTextColor = YandexColors.TextPrimary,
+        unfocusedTextColor = YandexColors.TextPrimary,
+        focusedBorderColor = YandexColors.Yellow,
+        unfocusedBorderColor = Color.White.copy(alpha = 0.2f),
+        focusedLabelColor = YandexColors.Yellow,
+        unfocusedLabelColor = YandexColors.TextSecondary,
+        cursorColor = YandexColors.Yellow
+    )
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(22.dp))
+            .background(YandexColors.Surface)
+            .padding(18.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(10.dp))
+                .clickable(onClick = onToggleExpanded)
+                .padding(vertical = 2.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Неопознанные треки",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = YandexColors.TextPrimary
+                )
+                Text(
+                    text = if (items.isNotEmpty()) {
+                        "Бесплатный разбор пула без API-ключа"
+                    } else {
+                        "Все треки уже распознаны"
+                    },
+                    color = YandexColors.TextSecondary,
+                    fontSize = 12.sp
+                )
+            }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(if (items.isNotEmpty()) YandexColors.YellowSoft else YandexColors.SurfaceElevated)
+                        .padding(horizontal = 10.dp, vertical = 4.dp)
+                ) {
+                    Text(
+                        text = if (items.isNotEmpty()) "${items.size}" else "Все определены ✓",
+                        color = if (items.isNotEmpty()) YandexColors.Yellow else YandexColors.TextSecondary,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+                Text(
+                    text = if (expanded) "▴" else "▾",
+                    color = YandexColors.TextMuted,
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+        }
+
+        if (!expanded) return@Column
+
+        Text(
+            text = "Бесплатный разбор пула без API-ключа: скопируй список, отправь в любой чат ИИ и вставь JSON-ответ обратно.",
+            color = YandexColors.TextSecondary,
+            fontSize = 12.sp
+        )
+
+        if (items.isNotEmpty()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(YandexColors.SurfaceElevated)
+                    .padding(10.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                items.take(5).forEach { item ->
+                    val query = "${item.primaryArtist.takeUnless { it == "Неизвестный артист" }.orEmpty()} ${item.title} песня исполнитель год".trim()
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable {
+                                runCatching {
+                                    val encoded = URLEncoder.encode(query, "UTF-8")
+                                    ctx.startActivity(
+                                        Intent(Intent.ACTION_VIEW, Uri.parse("https://www.google.com/search?q=$encoded"))
+                                    )
+                                }
+                            }
+                            .padding(horizontal = 6.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "${item.primaryArtist} — ${item.title}",
+                            color = YandexColors.TextPrimary,
+                            fontSize = 12.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "Google →",
+                            color = YandexColors.Yellow,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+                if (items.size > 5) {
+                    Text(
+                        text = "+ ещё ${items.size - 5}",
+                        color = YandexColors.TextMuted,
+                        fontSize = 11.sp,
+                        modifier = Modifier.padding(start = 6.dp, top = 2.dp)
+                    )
+                }
+            }
+
+            Button(
+                onClick = {
+                    val prompt = BatchAiPromptHelper.buildPrompt(items)
+                    val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                    cm?.setPrimaryClip(ClipData.newPlainText("TG Волна — промпт", prompt))
+                    copiedHint = true
+                },
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = YandexColors.Yellow,
+                    contentColor = YandexColors.OnYellow
+                ),
+                shape = RoundedCornerShape(50),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = if (copiedHint) "Скопировано! Выбери чат ниже (${items.size})" else "1. Скопировать промпт (${items.size} треков)",
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 12.sp
+                )
+            }
+
+            val firstTrack = items.first()
+            val firstGoogleQuery = URLEncoder.encode(
+                "${firstTrack.primaryArtist.takeUnless { it == "Неизвестный артист" }.orEmpty()} ${firstTrack.title} песня исполнитель год".trim(),
+                "UTF-8"
+            )
+            val quickLinks = listOf(
+                "ChatGPT" to "https://chatgpt.com/",
+                "Gemini" to "https://gemini.google.com/",
+                "DeepSeek" to "https://chat.deepseek.com/",
+                "Алиса" to "https://alice.yandex.ru/",
+                "Google" to "https://www.google.com/search?q=$firstGoogleQuery"
+            )
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                quickLinks.forEach { (label, url) ->
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .background(YandexColors.SurfaceElevated)
+                            .clickable {
+                                runCatching {
+                                    ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                                }
+                            }
+                            .padding(horizontal = 12.dp, vertical = 7.dp)
+                    ) {
+                        Text(
+                            text = label,
+                            color = YandexColors.TextPrimary,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+            }
+
+            OutlinedTextField(
+                value = pastedText,
+                onValueChange = { pastedText = it },
+                label = { Text("3. Вставь JSON-ответ ИИ") },
+                maxLines = 5,
+                colors = fieldColors,
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Button(
+                    onClick = {
+                        val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                        val clipText = cm?.primaryClip?.getItemAt(0)?.coerceToText(ctx)?.toString().orEmpty()
+                        if (clipText.isNotBlank()) pastedText = clipText
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = YandexColors.SurfaceElevated,
+                        contentColor = YandexColors.TextPrimary
+                    ),
+                    shape = RoundedCornerShape(50),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
+                ) {
+                    Text("Из буфера", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                }
+                Button(
+                    onClick = {
+                        val textToApply = pastedText
+                        pastedText = ""
+                        copiedHint = false
+                        onApplyResponse(textToApply)
+                    },
+                    enabled = !isBusy && pastedText.isNotBlank(),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = YandexColors.Yellow,
+                        contentColor = YandexColors.OnYellow
+                    ),
+                    shape = RoundedCornerShape(50),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text("Применить к базе", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
 private fun AiFallbackSettingsCard(
     settings: AiSettings,
     expanded: Boolean,
@@ -691,37 +965,28 @@ private fun AiFallbackSettingsCard(
                 )
             }
 
+            val currentPreset = AiSettings.presetById(preset)
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                listOf(
-                    AiSettings.PRESET_OPENROUTER to "OpenRouter (free)",
-                    AiSettings.PRESET_GROQ to "Groq (Llama)",
-                    AiSettings.PRESET_CUSTOM to "Свой URL"
-                ).forEach { (id, label) ->
-                    val sel = preset == id
+                AiSettings.allPresets.forEach { itemPreset ->
+                    val sel = preset == itemPreset.id
                     Box(
                         modifier = Modifier
                             .clip(RoundedCornerShape(50))
                             .background(if (sel) YandexColors.Yellow else YandexColors.SurfaceElevated)
                             .clickable {
-                                preset = id
-                                when (id) {
-                                    AiSettings.PRESET_OPENROUTER -> {
-                                        baseUrl = AiSettings.OPENROUTER_URL
-                                        model = AiSettings.OPENROUTER_MODEL
-                                    }
-                                    AiSettings.PRESET_GROQ -> {
-                                        baseUrl = AiSettings.GROQ_URL
-                                        model = AiSettings.GROQ_MODEL
-                                    }
+                                preset = itemPreset.id
+                                if (itemPreset.id != AiSettings.PRESET_CUSTOM) {
+                                    baseUrl = itemPreset.defaultUrl
+                                    model = itemPreset.defaultModel
                                 }
                             }
                             .padding(horizontal = 10.dp, vertical = 6.dp)
                     ) {
                         Text(
-                            text = label,
+                            text = itemPreset.label,
                             color = if (sel) YandexColors.OnYellow else YandexColors.TextPrimary,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Bold
@@ -742,12 +1007,12 @@ private fun AiFallbackSettingsCard(
             OutlinedTextField(
                 value = model,
                 onValueChange = { model = it },
-                label = { Text("Модель (например openrouter/free)") },
+                label = { Text("Модель") },
                 singleLine = true,
                 colors = fieldColors,
                 modifier = Modifier.fillMaxWidth()
             )
-            if (preset == AiSettings.PRESET_CUSTOM) {
+            if (preset == AiSettings.PRESET_CUSTOM || preset == AiSettings.PRESET_YANDEX) {
                 OutlinedTextField(
                     value = baseUrl,
                     onValueChange = { baseUrl = it },
@@ -759,18 +1024,13 @@ private fun AiFallbackSettingsCard(
             }
 
             Text(
-                text = "Вызывается только когда Яндекс Музыка, MusicBrainz, Deezer и iTunes не нашли трек — или вручную в «Уточнить трек». Текст песни подтягивается автоматически из LRCLIB.",
+                text = "Крайний случай: вызывается только если Яндекс Музыка, MusicBrainz, Deezer и iTunes не нашли трек. Отправляются сырые теги, частичные совпадения из каталогов и автоматически подтянутый текст из LRCLIB.",
                 color = YandexColors.TextMuted,
                 fontSize = 11.sp
             )
 
-            if (preset == AiSettings.PRESET_OPENROUTER || preset == AiSettings.PRESET_GROQ) {
+            currentPreset.keyPageUrl?.let { keyUrl ->
                 val ctx = LocalContext.current
-                val keyUrl = if (preset == AiSettings.PRESET_GROQ) {
-                    "https://console.groq.com/keys"
-                } else {
-                    "https://openrouter.ai/settings/keys"
-                }
                 TextButton(
                     onClick = {
                         runCatching {
@@ -780,11 +1040,7 @@ private fun AiFallbackSettingsCard(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text(
-                        text = if (preset == AiSettings.PRESET_GROQ) {
-                            "Получить бесплатный ключ Groq →"
-                        } else {
-                            "Получить бесплатный ключ OpenRouter →"
-                        },
+                        text = "Получить ключ (${currentPreset.label}) →",
                         color = YandexColors.Yellow,
                         fontWeight = FontWeight.Bold,
                         fontSize = 12.sp

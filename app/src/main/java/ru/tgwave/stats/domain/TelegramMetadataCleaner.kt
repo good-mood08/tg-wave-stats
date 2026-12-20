@@ -137,10 +137,14 @@ object TelegramMetadataCleaner {
                 cleanedTitle = split.second
             }
         } else if (cleanedArtist.isNotEmpty() && cleanedTitle.isNotEmpty()) {
-            // Sometimes Telegram puts "Artist - Title" in title EVEN when artist is set
+            // Sometimes Telegram puts "Artist - Title" or "Artist Title" in title EVEN when artist is set
             val split = splitArtistAndTitle(cleanedTitle)
-            if (split != null && split.first.equals(cleanedArtist, ignoreCase = true)) {
+            val foldedArtist = foldForCompare(cleanedArtist)
+            val foldedPrimary = foldForCompare(extractPrimaryArtist(cleanedArtist))
+            if (split != null && (foldForCompare(split.first) == foldedArtist || foldForCompare(split.first) == foldedPrimary)) {
                 cleanedTitle = split.second
+            } else {
+                cleanedTitle = stripLeadingArtistFromTitle(cleanedTitle, cleanedArtist)
             }
         }
 
@@ -164,19 +168,47 @@ object TelegramMetadataCleaner {
         )
     }
 
+    private fun foldForCompare(input: String): String =
+        input.trim().lowercase(Locale.ROOT).replace('ё', 'е')
+
+    fun stripLeadingArtistFromTitle(title: String, artist: String): String {
+        val t = title.trim()
+        val a = artist.trim()
+        if (t.isBlank() || a.isBlank() || a == "Неизвестный артист") return t
+        val foldedTitle = foldForCompare(t)
+        val candidates = listOf(a, extractPrimaryArtist(a))
+            .map { it.trim() }
+            .distinct()
+            .filter { it.length >= 2 }
+        val boundaryChars = setOf('-', '–', '—', ':', '|', '/', '_', '.', ',')
+        for (prefix in candidates) {
+            val foldedPrefix = foldForCompare(prefix)
+            if (foldedTitle.startsWith(foldedPrefix) && t.length > prefix.length) {
+                val nextChar = t[prefix.length]
+                if (nextChar.isWhitespace() || nextChar in boundaryChars) {
+                    val remainder = t.substring(prefix.length)
+                        .trimStart(' ', '-', '–', '—', ':', '|', '/', '_', '.', ',')
+                        .trim()
+                    if (remainder.length >= 2 && remainder.any { it.isLetterOrDigit() }) {
+                        return remainder
+                    }
+                }
+            }
+        }
+        return t
+    }
+
     private fun sanitizeText(input: String): String {
         if (input.isBlank()) return ""
         var s = input.trim()
-        // Replace underscores with spaces when filename uses snake_case (e.g. Miyagi_-_Captain)
-        if (!s.contains(' ') && s.contains('_')) {
-            s = s.replace('_', ' ')
-        } else {
-            // Also replace "_-_" pattern even if spaces exist
-            s = s.replace("_-_", " - ")
-        }
         s = audioExtensionsRegex.replace(s, "")
         s = tmeLinkRegex.replace(s, "")
         s = atHandleRegex.replace(s, "")
+        // Replace underscores with spaces (handling "_-_" as separator first)
+        s = s.replace("_-_", " - ")
+        if (s.contains('_')) {
+            s = s.replace('_', ' ')
+        }
         s = bitrateBracketRegex.replace(s, "")
         s = urlDomainRegex.replace(s, "")
         s = standaloneBitrateRegex.replace(s, "")

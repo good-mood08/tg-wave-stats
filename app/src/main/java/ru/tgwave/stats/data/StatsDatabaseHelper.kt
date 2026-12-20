@@ -334,6 +334,12 @@ class StatsDatabaseHelper(context: Context) : SQLiteOpenHelper(
                 if (!canonicalTitle.isNullOrBlank()) {
                     put("title", canonicalTitle)
                 }
+            } else if (!canonicalTitle.isNullOrBlank() &&
+                !canonicalTitle.equals(title, ignoreCase = true) &&
+                TelegramMetadataCleaner.stripLeadingArtistFromTitle(title, primaryArtist)
+                    .equals(canonicalTitle, ignoreCase = true)
+            ) {
+                put("title", canonicalTitle)
             }
         }
         db.update(
@@ -494,6 +500,36 @@ class StatsDatabaseHelper(context: Context) : SQLiteOpenHelper(
         readableDatabase.rawQuery(sql, arrayOf(maxItems.toString())).use { c ->
             while (c.moveToNext()) {
                 result.add(c.getString(0) to c.getString(1))
+            }
+        }
+        return result
+    }
+
+    fun getUnresolvedTracksForManualReview(maxItems: Int = 40): List<UnresolvedTrackItem> {
+        val result = mutableListOf<UnresolvedTrackItem>()
+        val sql = """
+            SELECT primary_artist, title, MAX(genre), MAX(release_year),
+                   MAX(CASE WHEN cover_url LIKE 'http%' THEN 1 ELSE 0 END)
+            FROM $TABLE_EVENTS
+            WHERE manual_override = 0
+              AND (primary_artist = 'Неизвестный артист'
+                OR release_year IS NULL
+                OR genre = ?)
+            GROUP BY LOWER(primary_artist), LOWER(title)
+            ORDER BY MAX(played_at) DESC
+            LIMIT ?
+        """.trimIndent()
+        readableDatabase.rawQuery(sql, arrayOf(GenreMapper.DEFAULT_TG_GENRE, maxItems.toString())).use { c ->
+            while (c.moveToNext()) {
+                result.add(
+                    UnresolvedTrackItem(
+                        primaryArtist = c.getString(0),
+                        title = c.getString(1),
+                        genre = c.getString(2).orEmpty(),
+                        releaseYear = if (!c.isNull(3)) c.getInt(3) else null,
+                        hasCover = c.getInt(4) == 1
+                    )
+                )
             }
         }
         return result

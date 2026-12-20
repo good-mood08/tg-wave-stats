@@ -17,6 +17,7 @@ import ru.tgwave.stats.data.AiSettings
 import ru.tgwave.stats.data.LyricsSearchHit
 import ru.tgwave.stats.data.StatsRepository
 import ru.tgwave.stats.data.TrackLyrics
+import ru.tgwave.stats.data.UnresolvedTrackItem
 import ru.tgwave.stats.domain.ArtistDetailReport
 import ru.tgwave.stats.domain.GenreDetailReport
 import ru.tgwave.stats.domain.ListeningEvent
@@ -92,6 +93,7 @@ data class MainUiState(
     val installedTelegramClients: List<Pair<String, String>> = emptyList(),
     val fuzzyMatchingEnabled: Boolean = true,
     val aiSettings: AiSettings = AiSettings(),
+    val unresolvedTracks: List<UnresolvedTrackItem> = emptyList(),
     val lyricsUi: LyricsUiState = LyricsUiState(),
     val isBusy: Boolean = false,
     val statusBannerMessage: String? = null,
@@ -132,7 +134,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             ) { tab, filter, _, routes, showWrapped ->
                 Tuple5(tab, filter, routes, showWrapped, Unit)
             }.collect { (tab, filter, routes, showWrapped, _) ->
-                val (report, recent, months, detailState) = withContext(Dispatchers.IO) {
+                val (report, recent, months, detailState, unresolved) = withContext(Dispatchers.IO) {
                     val rep = repository.loadReport(filter)
                     val rec = repository.loadRecentEvents(15)
                     val m = repository.loadAvailableYearMonths()
@@ -152,7 +154,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         )
                         null -> null
                     }
-                    Quad(rep, rec, m, det)
+                    val unres = repository.loadUnresolvedTracks(40)
+                    Tuple5(rep, rec, m, det, unres)
                 }
                 _uiState.value = _uiState.value.copy(
                     selectedTab = tab,
@@ -162,6 +165,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     recentEvents = recent,
                     availableYearMonths = months,
                     activeDetail = detailState,
+                    unresolvedTracks = unresolved,
                     fuzzyMatchingEnabled = repository.fuzzyMatchingEnabled.value,
                     showWrappedStories = showWrapped
                 )
@@ -514,6 +518,28 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val updated = withContext(Dispatchers.IO) { repository.refreshAllEnrichments(force = true) }
             _isBusy.value = false
             _statusMsg.value = "Обновлено треков: $updated"
+        }
+    }
+
+    fun applyBatchAiResponse(rawResponse: String) {
+        if (_isBusy.value) return
+        val pool = _uiState.value.unresolvedTracks
+        if (pool.isEmpty()) {
+            _statusMsg.value = "Список неопознанных треков уже пуст"
+            return
+        }
+        viewModelScope.launch {
+            _isBusy.value = true
+            _statusMsg.value = "Применяем ответы ИИ и подтягиваем обложки..."
+            val (applied, _) = withContext(Dispatchers.IO) {
+                repository.applyBatchAiResolution(pool, rawResponse)
+            }
+            _isBusy.value = false
+            _statusMsg.value = if (applied > 0) {
+                "Разобрано и обновлено треков: $applied"
+            } else {
+                "Не удалось разобрать JSON-ответ ИИ — проверь формат"
+            }
         }
     }
 

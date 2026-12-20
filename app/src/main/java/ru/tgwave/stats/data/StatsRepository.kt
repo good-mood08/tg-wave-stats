@@ -254,6 +254,34 @@ class StatsRepository private constructor(context: Context) {
         return aiResolver.resolveTrack(rawArtist, rawTitle, effectiveSnippet)
     }
 
+    fun loadUnresolvedTracks(maxItems: Int = 40): List<UnresolvedTrackItem> =
+        db.getUnresolvedTracksForManualReview(maxItems)
+
+    suspend fun applyBatchAiResolution(
+        pool: List<UnresolvedTrackItem>,
+        rawResponse: String
+    ): Pair<Int, Int> {
+        val parsed = BatchAiPromptHelper.parseResponse(rawResponse)
+        if (parsed.isEmpty()) return 0 to 0
+        var applied = 0
+        for (item in parsed) {
+            if (item.id !in 1..pool.size) continue
+            val src = pool[item.id - 1]
+            val bestGenre = GenreMapper.pickBestGenre(listOf(item.genre), item.artist, item.title)
+            applyManualTrackOverride(
+                oldPrimaryArtist = src.primaryArtist,
+                oldTitle = src.title,
+                newArtist = item.artist,
+                newTitle = item.title,
+                newGenre = bestGenre,
+                newReleaseYear = item.releaseYear,
+                fetchCatalogArtwork = true
+            )
+            applied++
+        }
+        return applied to parsed.size
+    }
+
     suspend fun applyManualTrackOverride(
         oldPrimaryArtist: String,
         oldTitle: String,
@@ -411,7 +439,7 @@ class StatsRepository private constructor(context: Context) {
 
     companion object {
         private const val KEY_FUZZY_MATCHING = "fuzzy_tg_packages"
-        private const val KEY_CATALOG_V5_MIGRATED = "catalog_v6_fuzzy_migrated"
+        private const val KEY_CATALOG_V5_MIGRATED = "catalog_v7_combined_title_migrated"
         private const val KEY_DEDUP_FRAGMENTED_V1 = "dedup_fragmented_v1_done"
 
         @Volatile

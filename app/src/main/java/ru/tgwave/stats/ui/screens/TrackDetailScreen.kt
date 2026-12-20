@@ -64,6 +64,10 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import android.content.Intent
+import android.net.Uri
+import androidx.compose.ui.platform.LocalContext
+import java.net.URLEncoder
 import kotlinx.coroutines.launch
 import ru.tgwave.stats.data.AiResolvedTrack
 import ru.tgwave.stats.data.LyricsSearchHit
@@ -764,6 +768,27 @@ private fun FixTrackDialog(
                                 Text("ИИ", fontSize = 12.sp, fontWeight = FontWeight.Bold)
                             }
                         }
+                    }
+
+                    val ctx = LocalContext.current
+                    Button(
+                        onClick = {
+                            val query = "${detail.artistName.takeUnless { it == "Неизвестный артист" }.orEmpty()} ${detail.title} песня исполнитель год".trim()
+                            runCatching {
+                                val encoded = URLEncoder.encode(query, "UTF-8")
+                                ctx.startActivity(
+                                    Intent(Intent.ACTION_VIEW, Uri.parse("https://www.google.com/search?q=$encoded"))
+                                )
+                            }
+                        },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = Color.White.copy(alpha = 0.10f),
+                            contentColor = YandexColors.Yellow
+                        ),
+                        shape = RoundedCornerShape(50),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Найти в Google (AI-сводка)", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                     }
 
                     if (searching) {

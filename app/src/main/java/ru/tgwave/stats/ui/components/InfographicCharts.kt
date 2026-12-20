@@ -9,10 +9,13 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -1417,6 +1420,17 @@ fun HourlyActivityCard(
     }
 }
 
+fun eraColorForYear(year: Int): Color = when {
+    year < 1990 -> Color(0xFFFF9F1C)
+    year < 2000 -> Color(0xFFFF4D6D)
+    year < 2010 -> Color(0xFF00D2FF)
+    year < 2020 -> Color(0xFF8B6BFF)
+    else -> YandexColors.Yellow
+}
+
+private fun decadeKeyForYear(year: Int): Int = if (year < 1990) 1980 else (year / 10) * 10
+
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ReleaseErasCard(
     decadeStats: List<DecadeStat>,
@@ -1429,18 +1443,24 @@ fun ReleaseErasCard(
     onOpenTrack: (String, String) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier
 ) {
-    val maxYearMinutes = remember(releaseYearStats) {
-        (releaseYearStats.maxOfOrNull { it.listenedMinutes } ?: 1).coerceAtLeast(1)
+    var selectedDecade by remember { mutableStateOf<Int?>(null) }
+    val visibleYears = remember(releaseYearStats, selectedDecade) {
+        val base = if (selectedDecade == null) {
+            releaseYearStats
+        } else {
+            releaseYearStats.filter { decadeKeyForYear(it.year) == selectedDecade }
+        }
+        base.sortedBy { it.year }
     }
-    var selectedYear by remember(releaseYearStats) {
+    var selectedYear by remember(visibleYears) {
         mutableIntStateOf(
-            releaseYearStats.maxByOrNull { it.listenedMinutes }?.year
-                ?: releaseYearStats.lastOrNull()?.year
+            visibleYears.maxByOrNull { it.listenedMinutes }?.year
+                ?: visibleYears.lastOrNull()?.year
                 ?: -1
         )
     }
     val timelineScroll = rememberScrollState()
-    LaunchedEffect(releaseYearStats) {
+    LaunchedEffect(visibleYears) {
         if (timelineScroll.maxValue > 0) {
             timelineScroll.scrollTo(timelineScroll.maxValue)
         }
@@ -1449,39 +1469,54 @@ fun ReleaseErasCard(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(22.dp))
+            .clip(RoundedCornerShape(24.dp))
             .background(YandexColors.Surface)
-            .padding(18.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
+            .padding(vertical = 18.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
+        // Editorial Era Header
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 18.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = "Годы выпуска песен",
-                    style = MaterialTheme.typography.titleLarge,
-                    color = YandexColors.TextPrimary
+                    text = averageYear?.toString() ?: "Эпохи",
+                    color = YandexColors.TextPrimary,
+                    fontSize = if (averageYear != null) 38.sp else 26.sp,
+                    lineHeight = if (averageYear != null) 40.sp else 30.sp,
+                    fontWeight = FontWeight.Black
                 )
                 Text(
-                    text = "Из каких эпох твоя музыка",
+                    text = if (averageYear != null) "Средний год твоей музыки" else "Лента времени по годам релиза",
                     color = YandexColors.TextSecondary,
-                    fontSize = 12.sp
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium
                 )
             }
-            if (averageYear != null) {
-                Box(
+            if (releaseYearStats.size >= 2) {
+                val minY = releaseYearStats.minOf { it.year }
+                val maxY = releaseYearStats.maxOf { it.year }
+                Column(
+                    horizontalAlignment = Alignment.End,
                     modifier = Modifier
-                        .clip(RoundedCornerShape(50))
-                        .background(YandexColors.YellowSoft)
-                        .padding(horizontal = 10.dp, vertical = 4.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(YandexColors.SurfaceElevated)
+                        .padding(horizontal = 12.dp, vertical = 7.dp)
                 ) {
                     Text(
-                        text = "Ср. год: $averageYear",
+                        text = "$minY — $maxY",
+                        color = YandexColors.TextPrimary,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.ExtraBold
+                    )
+                    Text(
+                        text = "разброс ${maxY - minY} л.",
                         color = YandexColors.Yellow,
-                        fontSize = 11.sp,
+                        fontSize = 10.sp,
                         fontWeight = FontWeight.Bold
                     )
                 }
@@ -1490,265 +1525,389 @@ fun ReleaseErasCard(
 
         if (releaseYearStats.isEmpty()) {
             Text(
-                text = "Подтягиваем даты релиза треков из музыкальных каталогов — данные появятся автоматически.",
+                text = "Подтягиваем даты релиза треков из каталогов — лента времени появится автоматически.",
                 color = YandexColors.TextSecondary,
-                fontSize = 13.sp
+                fontSize = 13.sp,
+                modifier = Modifier.padding(horizontal = 18.dp)
             )
             return@Column
         }
 
-        // Decades breakdown bars
+        // Single Segmented Decade Ribbon + tappable filter chips
         if (decadeStats.isNotEmpty()) {
-            val decadeColors = listOf(
-                YandexColors.Yellow,
-                YandexColors.WavePink,
-                YandexColors.WaveCyan,
-                YandexColors.WaveViolet,
-                YandexColors.WaveEmerald
-            )
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                decadeStats.forEachIndexed { idx, dec ->
-                    val c = decadeColors[idx % decadeColors.size]
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            val orderedDecades = remember(decadeStats) { decadeStats.sortedBy { it.decadeStart } }
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 18.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(10.dp)
+                        .clip(RoundedCornerShape(50))
+                        .background(Color.White.copy(alpha = 0.06f)),
+                    horizontalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    orderedDecades.forEach { dec ->
+                        val active = selectedDecade == null || selectedDecade == dec.decadeStart
+                        val segColor = eraColorForYear(dec.decadeStart)
+                        Box(
+                            modifier = Modifier
+                                .weight(dec.sharePercent.coerceAtLeast(4).toFloat())
+                                .fillMaxHeight()
+                                .background(segColor.copy(alpha = if (active) 1f else 0.25f))
+                                .clickable {
+                                    selectedDecade = if (selectedDecade == dec.decadeStart) null else dec.decadeStart
+                                }
+                        )
+                    }
+                }
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    orderedDecades.forEach { dec ->
+                        val isSel = selectedDecade == dec.decadeStart
+                        val c = eraColorForYear(dec.decadeStart)
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50))
+                                .background(if (isSel) c.copy(alpha = 0.24f) else YandexColors.SurfaceElevated)
+                                .border(
+                                    width = if (isSel) 1.dp else 0.dp,
+                                    color = if (isSel) c else Color.Transparent,
+                                    shape = RoundedCornerShape(50)
+                                )
+                                .clickable {
+                                    selectedDecade = if (selectedDecade == dec.decadeStart) null else dec.decadeStart
+                                }
+                                .padding(horizontal = 10.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
                         ) {
-                            Text(
-                                text = "${dec.label} · ${dec.uniqueTracks} тр.",
-                                color = YandexColors.TextPrimary,
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.SemiBold
+                            Box(
+                                modifier = Modifier
+                                    .size(7.dp)
+                                    .clip(CircleShape)
+                                    .background(c)
                             )
                             Text(
-                                text = "${dec.listenedMinutes} мин · ${dec.sharePercent}%",
-                                color = c,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Bold
+                                text = "${if (dec.decadeStart < 1990) "<90-е" else "${dec.decadeStart}-е"} · ${dec.sharePercent}%",
+                                color = if (isSel) Color.White else YandexColors.TextSecondary,
+                                fontSize = 11.sp,
+                                fontWeight = if (isSel) FontWeight.ExtraBold else FontWeight.SemiBold
                             )
                         }
-                        CrispProgressBar(
-                            progress = (dec.sharePercent / 100f).coerceIn(0.05f, 1f),
-                            color = c,
-                            trackColor = Color.White.copy(alpha = 0.08f),
-                            height = 6.dp
-                        )
                     }
                 }
             }
         }
 
-        // Interactive release-year hit card (clickable -> TrackDetailScreen!)
-        val inspectedYearStat = releaseYearStats.firstOrNull { it.year == selectedYear }
+        // HERO: Horizontal Historical Album Timeline («Лента времени»)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(timelineScroll)
+                .padding(horizontal = 14.dp),
+            verticalAlignment = Alignment.Top
+        ) {
+            visibleYears.forEachIndexed { idx, stat ->
+                val prevYear = visibleYears.getOrNull(idx - 1)?.year
+                val curDecade = decadeKeyForYear(stat.year)
+                val showDecadeMilestone = prevYear != null && decadeKeyForYear(prevYear) != curDecade
+
+                if (showDecadeMilestone) {
+                    val mColor = eraColorForYear(curDecade)
+                    Column(
+                        modifier = Modifier.width(56.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Spacer(modifier = Modifier.height(34.dp))
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50))
+                                .background(mColor.copy(alpha = 0.20f))
+                                .border(1.dp, mColor.copy(alpha = 0.7f), RoundedCornerShape(50))
+                                .padding(horizontal = 6.dp, vertical = 3.dp)
+                        ) {
+                            Text(
+                                text = if (curDecade < 1990) "<90-е" else "${curDecade}-е",
+                                color = mColor,
+                                fontSize = 9.sp,
+                                fontWeight = FontWeight.Black,
+                                maxLines = 1
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(48.dp))
+                        // Continuous axis rail through milestone
+                        Canvas(modifier = Modifier.fillMaxWidth().height(18.dp)) {
+                            val cy = size.height / 2f
+                            drawLine(
+                                color = Color.White.copy(alpha = 0.22f),
+                                start = Offset(0f, cy),
+                                end = Offset(size.width, cy),
+                                strokeWidth = 2.dp.toPx()
+                            )
+                            drawLine(
+                                color = mColor,
+                                start = Offset(size.width / 2f, -20.dp.toPx()),
+                                end = Offset(size.width / 2f, cy + 4.dp.toPx()),
+                                strokeWidth = 1.5.dp.toPx()
+                            )
+                        }
+                    }
+                }
+
+                val isSelected = stat.year == selectedYear
+                val eraCol = eraColorForYear(stat.year)
+                val isFirst = idx == 0 && !showDecadeMilestone
+                val isLast = idx == visibleYears.lastIndex
+
+                Column(
+                    modifier = Modifier
+                        .width(114.dp)
+                        .clickable {
+                            if (isSelected) {
+                                onOpenTrack(stat.topArtistName, stat.topTrackTitle)
+                            } else {
+                                selectedYear = stat.year
+                            }
+                        },
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    // Album cover exhibit frame
+                    Box(
+                        modifier = Modifier
+                            .size(88.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .border(
+                                width = if (isSelected) 2.2.dp else 1.dp,
+                                color = if (isSelected) eraCol else eraCol.copy(alpha = 0.35f),
+                                shape = RoundedCornerShape(14.dp)
+                            )
+                    ) {
+                        ArtworkImage(
+                            imageUrl = stat.topTrackCoverUrl,
+                            fallbackTitle = stat.topArtistName,
+                            cornerRadius = 14.dp,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.BottomEnd)
+                                .padding(5.dp)
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(Color.Black.copy(alpha = 0.72f))
+                                .padding(horizontal = 5.dp, vertical = 2.dp)
+                        ) {
+                            Text(
+                                text = if (stat.uniqueTracks > 1) "${stat.uniqueTracks} тр." else "${stat.listenedMinutes} м",
+                                color = Color.White,
+                                fontSize = 9.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1
+                            )
+                        }
+                    }
+
+                    // Stem connector dropping from cover to chronological rail
+                    Box(
+                        modifier = Modifier
+                            .width(2.dp)
+                            .height(16.dp)
+                            .background(if (isSelected) eraCol else eraCol.copy(alpha = 0.45f))
+                    )
+
+                    // Horizontal timeline axis rail + node dot
+                    Canvas(modifier = Modifier.fillMaxWidth().height(18.dp)) {
+                        val cy = size.height / 2f
+                        val cx = size.width / 2f
+                        drawLine(
+                            color = Color.White.copy(alpha = 0.22f),
+                            start = Offset(if (isFirst) cx else 0f, cy),
+                            end = Offset(if (isLast) cx else size.width, cy),
+                            strokeWidth = 2.dp.toPx()
+                        )
+                        if (isSelected) {
+                            drawCircle(
+                                color = eraCol.copy(alpha = 0.30f),
+                                radius = 9.dp.toPx(),
+                                center = Offset(cx, cy)
+                            )
+                        }
+                        drawCircle(
+                            color = if (isSelected) eraCol else eraCol.copy(alpha = 0.85f),
+                            radius = if (isSelected) 5.5.dp.toPx() else 4.dp.toPx(),
+                            center = Offset(cx, cy)
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = stat.year.toString(),
+                        color = if (isSelected) eraCol else YandexColors.TextPrimary,
+                        fontSize = 14.sp,
+                        fontWeight = if (isSelected) FontWeight.Black else FontWeight.Bold
+                    )
+                    Text(
+                        text = stat.topTrackTitle,
+                        color = if (isSelected) YandexColors.TextPrimary else YandexColors.TextMuted,
+                        fontSize = 11.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.padding(horizontal = 6.dp)
+                    )
+                }
+            }
+        }
+
+        // Selected Year Spotlight Card (opens TrackDetailScreen)
+        val inspectedYearStat = visibleYears.firstOrNull { it.year == selectedYear }
         if (inspectedYearStat != null) {
+            val spotColor = eraColorForYear(inspectedYearStat.year)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(14.dp))
+                    .padding(horizontal = 18.dp)
+                    .clip(RoundedCornerShape(16.dp))
                     .background(YandexColors.SurfaceElevated)
+                    .border(1.dp, spotColor.copy(alpha = 0.35f), RoundedCornerShape(16.dp))
                     .clickable {
                         onOpenTrack(inspectedYearStat.topArtistName, inspectedYearStat.topTrackTitle)
                     }
                     .padding(12.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 ArtworkImage(
                     imageUrl = inspectedYearStat.topTrackCoverUrl,
                     fallbackTitle = inspectedYearStat.topArtistName,
-                    cornerRadius = 8.dp,
+                    cornerRadius = 10.dp,
                     expandable = true,
                     expandTitle = inspectedYearStat.topTrackTitle,
                     expandSubtitle = inspectedYearStat.topArtistName,
-                    modifier = Modifier.size(42.dp)
+                    modifier = Modifier.size(48.dp)
                 )
-                Column(
-                    modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(2.dp)
-                ) {
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Text(
-                            text = "${inspectedYearStat.year} год",
-                            color = YandexColors.Yellow,
-                            fontWeight = FontWeight.ExtraBold,
+                            text = "${inspectedYearStat.year}",
+                            color = spotColor,
+                            fontWeight = FontWeight.Black,
                             fontSize = 13.sp
                         )
                         Text(
                             text = "${inspectedYearStat.uniqueTracks} тр. · ${inspectedYearStat.listenedMinutes} мин",
                             color = YandexColors.TextSecondary,
-                            fontWeight = FontWeight.SemiBold,
-                            fontSize = 11.sp
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold
                         )
                     }
                     Text(
-                        text = "${inspectedYearStat.topArtistName} — ${inspectedYearStat.topTrackTitle}",
+                        text = inspectedYearStat.topTrackTitle,
                         color = YandexColors.TextPrimary,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Bold,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
-                }
-                Text(
-                    text = "›",
-                    color = YandexColors.TextMuted,
-                    fontSize = 18.sp,
-                    fontWeight = FontWeight.Bold
-                )
-            }
-        }
-
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(timelineScroll),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalAlignment = Alignment.Bottom
-        ) {
-            releaseYearStats.forEach { stat ->
-                val isSelected = stat.year == selectedYear
-                val ratio = (stat.listenedMinutes.toFloat() / maxYearMinutes.toFloat()).coerceIn(0.12f, 1f)
-                Column(
-                    modifier = Modifier
-                        .width(44.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .clickable { selectedYear = stat.year }
-                        .padding(vertical = 2.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Bottom
-                ) {
-                    if (isSelected) {
-                        Text(
-                            text = "${stat.listenedMinutes}м",
-                            color = YandexColors.Yellow,
-                            fontSize = 9.sp,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1
-                        )
-                    } else {
-                        Spacer(modifier = Modifier.height(12.dp))
-                    }
-                    Box(
-                        modifier = Modifier
-                            .height(66.dp)
-                            .fillMaxWidth(),
-                        contentAlignment = Alignment.BottomCenter
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .width(22.dp)
-                                .height((62f * ratio).dp)
-                                .clip(RoundedCornerShape(topStart = 6.dp, topEnd = 6.dp))
-                                .background(
-                                    if (isSelected) YandexColors.Yellow else YandexColors.WavePink.copy(alpha = 0.72f)
-                                )
-                        )
-                    }
-                    Spacer(modifier = Modifier.height(5.dp))
                     Text(
-                        text = "'%02d".format(stat.year % 100),
-                        color = if (isSelected) YandexColors.Yellow else YandexColors.TextSecondary,
-                        fontSize = 11.sp,
-                        fontWeight = if (isSelected) FontWeight.ExtraBold else FontWeight.Medium
-                    )
-                }
-            }
-        }
-
-        if (oldestTrack != null || newestTrack != null || oldestTrackLabel != null || newestTrackLabel != null) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(YandexColors.SurfaceElevated)
-                    .padding(10.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                if (oldestTrack != null) {
-                    EraEndpointTrackRow(
-                        badge = "Самый старый · ${oldestTrack.releaseYear}",
-                        track = oldestTrack,
-                        onClick = { onOpenTrack(oldestTrack.artistName, oldestTrack.title) }
-                    )
-                } else if (oldestTrackLabel != null) {
-                    Text(
-                        text = "Самый старый: $oldestTrackLabel",
+                        text = inspectedYearStat.topArtistName,
                         color = YandexColors.TextSecondary,
                         fontSize = 12.sp,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
-                if (newestTrack != null) {
-                    EraEndpointTrackRow(
-                        badge = "Самый свежий · ${newestTrack.releaseYear}",
-                        track = newestTrack,
-                        onClick = { onOpenTrack(newestTrack.artistName, newestTrack.title) }
-                    )
-                } else if (newestTrackLabel != null) {
-                    Text(
-                        text = "Самый свежий: $newestTrackLabel",
-                        color = YandexColors.TextPrimary,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Medium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
+                Text("›", color = spotColor, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+            }
+        }
+
+        // Side-by-side bookends: Самый ранний <-> Самый свежий
+        if (oldestTrack != null && newestTrack != null &&
+            !(oldestTrack.title == newestTrack.title && oldestTrack.artistName == newestTrack.artistName)
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 18.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                EraBookendCard(
+                    label = "Самый ранний",
+                    track = oldestTrack,
+                    onClick = { onOpenTrack(oldestTrack.artistName, oldestTrack.title) },
+                    modifier = Modifier.weight(1f)
+                )
+                EraBookendCard(
+                    label = "Самый свежий",
+                    track = newestTrack,
+                    onClick = { onOpenTrack(newestTrack.artistName, newestTrack.title) },
+                    modifier = Modifier.weight(1f)
+                )
             }
         }
     }
 }
 
 @Composable
-private fun EraEndpointTrackRow(
-    badge: String,
+private fun EraBookendCard(
+    label: String,
     track: TrackStat,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(10.dp))
+    val col = eraColorForYear(track.releaseYear ?: 2020)
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(14.dp))
+            .background(YandexColors.SurfaceElevated)
             .clickable(onClick = onClick)
-            .padding(4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp)
+            .padding(10.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
-        ArtworkImage(
-            imageUrl = track.coverUrl ?: track.artistImageUrl,
-            fallbackTitle = track.artistName,
-            cornerRadius = 8.dp,
-            expandable = true,
-            expandTitle = track.title,
-            expandSubtitle = track.artistName,
-            modifier = Modifier.size(38.dp)
-        )
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = badge,
-                color = YandexColors.Yellow,
-                fontSize = 10.sp,
-                fontWeight = FontWeight.Bold
-            )
-            Text(
-                text = "${track.artistName} — ${track.title}",
-                color = YandexColors.TextPrimary,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
         Text(
-            text = "›",
+            text = label,
             color = YandexColors.TextMuted,
-            fontSize = 17.sp,
-            fontWeight = FontWeight.Bold
+            fontSize = 10.sp,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1
         )
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            ArtworkImage(
+                imageUrl = track.coverUrl ?: track.artistImageUrl,
+                fallbackTitle = track.artistName,
+                cornerRadius = 8.dp,
+                expandable = true,
+                expandTitle = track.title,
+                expandSubtitle = track.artistName,
+                modifier = Modifier.size(36.dp)
+            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = track.releaseYear?.toString() ?: "—",
+                    color = col,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Black
+                )
+                Text(
+                    text = track.title,
+                    color = YandexColors.TextPrimary,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
     }
 }

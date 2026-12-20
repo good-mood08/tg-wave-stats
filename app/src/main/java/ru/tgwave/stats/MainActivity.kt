@@ -274,6 +274,7 @@ class MainActivity : ComponentActivity() {
                                     onOpenMiuiBattery = ::openMiuiBatterySettings,
                                     onRequestAudioPermission = requestAudioPermission,
                                     onUpdateAiSettings = viewModel::updateAiSettings,
+                                    onApplyBatchAiResponse = viewModel::applyBatchAiResponse,
                                     onRebindService = viewModel::rebindListenerService,
                                     onRefreshEnrichments = viewModel::refreshEnrichments,
                                     onExportCsv = { viewModel.exportCsv(this@MainActivity) },
