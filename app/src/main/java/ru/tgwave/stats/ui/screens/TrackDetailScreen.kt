@@ -680,7 +680,7 @@ private fun FixTrackDialog(
                         .background(Color.Black.copy(alpha = 0.3f))
                         .padding(3.dp)
                 ) {
-                    DetailViewToggle("По тексту / ИИ", selected = tabIndex == 0) { tabIndex = 0 }
+                    DetailViewToggle("По тексту / Google", selected = tabIndex == 0) { tabIndex = 0 }
                     Spacer(modifier = Modifier.width(4.dp))
                     DetailViewToggle("Вручную", selected = tabIndex == 1) { tabIndex = 1 }
                 }
@@ -699,7 +699,7 @@ private fun FixTrackDialog(
                         text = if (aiEnabled) {
                             "Кнопка «ИИ» сама подтянет текст песни из LRCLIB и определит оригинал. Можно и вручную вставить строчку:"
                         } else {
-                            "Вставь строчку из песни — найдём официальный трек через LRCLIB."
+                            "Вставь строчку из песни (LRCLIB) или проверь трек в Google."
                         },
                         color = YandexColors.TextSecondary,
                         fontSize = 12.sp

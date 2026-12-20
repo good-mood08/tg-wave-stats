@@ -29,8 +29,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import android.content.ClipData
@@ -39,7 +37,6 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import ru.tgwave.stats.data.AiSettings
 import ru.tgwave.stats.data.BatchAiPromptHelper
@@ -85,7 +82,6 @@ fun SettingsScreen(
 ) {
     var confirmClearAll by remember { mutableStateOf(false) }
     var devExpanded by remember { mutableStateOf(false) }
-    var aiExpanded by remember { mutableStateOf(false) }
     var poolExpanded by remember { mutableStateOf(state.unresolvedTracks.isNotEmpty()) }
 
     LazyColumn(
@@ -424,16 +420,6 @@ fun SettingsScreen(
                 expanded = poolExpanded,
                 onToggleExpanded = { poolExpanded = !poolExpanded },
                 onApplyResponse = onApplyBatchAiResponse
-            )
-        }
-
-        // Optional open-source AI fallback (disabled by default)
-        item {
-            AiFallbackSettingsCard(
-                settings = state.aiSettings,
-                expanded = aiExpanded,
-                onToggleExpanded = { aiExpanded = !aiExpanded },
-                onSave = onUpdateAiSettings
             )
         }
 
@@ -875,199 +861,6 @@ private fun UnresolvedPoolCard(
                 ) {
                     Text("Применить к базе", fontSize = 12.sp, fontWeight = FontWeight.Bold)
                 }
-            }
-        }
-    }
-}
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun AiFallbackSettingsCard(
-    settings: AiSettings,
-    expanded: Boolean,
-    onToggleExpanded: () -> Unit,
-    onSave: (AiSettings) -> Unit
-) {
-    var enabled by remember(settings.enabled) { mutableStateOf(settings.enabled) }
-    var preset by remember(settings.preset) { mutableStateOf(settings.preset) }
-    var baseUrl by remember(settings.baseUrl) { mutableStateOf(settings.baseUrl) }
-    var model by remember(settings.model) { mutableStateOf(settings.model) }
-    var apiKey by remember(settings.apiKey) { mutableStateOf(settings.apiKey) }
-
-    val fieldColors = OutlinedTextFieldDefaults.colors(
-        focusedTextColor = YandexColors.TextPrimary,
-        unfocusedTextColor = YandexColors.TextPrimary,
-        focusedBorderColor = YandexColors.Yellow,
-        unfocusedBorderColor = Color.White.copy(alpha = 0.2f),
-        focusedLabelColor = YandexColors.Yellow,
-        unfocusedLabelColor = YandexColors.TextSecondary,
-        cursorColor = YandexColors.Yellow
-    )
-
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(22.dp))
-            .background(YandexColors.Surface)
-            .padding(18.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(10.dp))
-                .clickable(onClick = onToggleExpanded)
-                .padding(vertical = 2.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = "ИИ-помощник (крайний случай)",
-                    color = YandexColors.TextPrimary,
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.Bold
-                )
-                Text(
-                    text = if (settings.enabled && settings.apiKey.isNotBlank()) "Включён · ${settings.model}" else "Выключен (только если каталоги не нашли)",
-                    color = if (settings.enabled && settings.apiKey.isNotBlank()) YandexColors.WaveEmerald else YandexColors.TextSecondary,
-                    fontSize = 11.sp
-                )
-            }
-            Text(
-                text = if (expanded) "▴" else "▾",
-                color = YandexColors.TextMuted,
-                fontSize = 16.sp,
-                fontWeight = FontWeight.Bold
-            )
-        }
-
-        if (expanded) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "Использовать открытую модель",
-                    color = YandexColors.TextPrimary,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Medium,
-                    modifier = Modifier.weight(1f)
-                )
-                Switch(
-                    checked = enabled,
-                    onCheckedChange = { enabled = it },
-                    colors = SwitchDefaults.colors(
-                        checkedThumbColor = Color.Black,
-                        checkedTrackColor = YandexColors.Yellow
-                    )
-                )
-            }
-
-            val currentPreset = AiSettings.presetById(preset)
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                AiSettings.allPresets.forEach { itemPreset ->
-                    val sel = preset == itemPreset.id
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(50))
-                            .background(if (sel) YandexColors.Yellow else YandexColors.SurfaceElevated)
-                            .clickable {
-                                preset = itemPreset.id
-                                if (itemPreset.id != AiSettings.PRESET_CUSTOM) {
-                                    baseUrl = itemPreset.defaultUrl
-                                    model = itemPreset.defaultModel
-                                }
-                            }
-                            .padding(horizontal = 10.dp, vertical = 6.dp)
-                    ) {
-                        Text(
-                            text = itemPreset.label,
-                            color = if (sel) YandexColors.OnYellow else YandexColors.TextPrimary,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-                }
-            }
-
-            OutlinedTextField(
-                value = apiKey,
-                onValueChange = { apiKey = it },
-                label = { Text("API-ключ") },
-                singleLine = true,
-                visualTransformation = PasswordVisualTransformation(),
-                colors = fieldColors,
-                modifier = Modifier.fillMaxWidth()
-            )
-            OutlinedTextField(
-                value = model,
-                onValueChange = { model = it },
-                label = { Text("Модель") },
-                singleLine = true,
-                colors = fieldColors,
-                modifier = Modifier.fillMaxWidth()
-            )
-            if (preset == AiSettings.PRESET_CUSTOM || preset == AiSettings.PRESET_YANDEX) {
-                OutlinedTextField(
-                    value = baseUrl,
-                    onValueChange = { baseUrl = it },
-                    label = { Text("OpenAI-совместимый URL") },
-                    singleLine = true,
-                    colors = fieldColors,
-                    modifier = Modifier.fillMaxWidth()
-                )
-            }
-
-            Text(
-                text = "Крайний случай: вызывается только если Яндекс Музыка, MusicBrainz, Deezer и iTunes не нашли трек. Отправляются сырые теги, частичные совпадения из каталогов и автоматически подтянутый текст из LRCLIB.",
-                color = YandexColors.TextMuted,
-                fontSize = 11.sp
-            )
-
-            currentPreset.keyPageUrl?.let { keyUrl ->
-                val ctx = LocalContext.current
-                TextButton(
-                    onClick = {
-                        runCatching {
-                            ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(keyUrl)))
-                        }
-                    },
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text(
-                        text = "Получить ключ (${currentPreset.label}) →",
-                        color = YandexColors.Yellow,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 12.sp
-                    )
-                }
-            }
-
-            Button(
-                onClick = {
-                    onSave(
-                        AiSettings(
-                            enabled = enabled,
-                            preset = preset,
-                            baseUrl = baseUrl.trim(),
-                            model = model.trim(),
-                            apiKey = apiKey.trim()
-                        )
-                    )
-                },
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = YandexColors.Yellow,
-                    contentColor = YandexColors.OnYellow
-                ),
-                shape = RoundedCornerShape(50),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Text("Сохранить настройки ИИ", fontWeight = FontWeight.Bold)
             }
         }
     }
