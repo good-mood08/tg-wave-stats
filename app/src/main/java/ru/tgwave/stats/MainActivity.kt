@@ -1,5 +1,6 @@
 package ru.tgwave.stats
 
+import android.content.ComponentName
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
@@ -65,6 +66,7 @@ import ru.tgwave.stats.ui.audio.rememberLiveBeatFrame
 import ru.tgwave.stats.ui.components.ArtworkFullscreenOverlay
 import ru.tgwave.stats.ui.components.ArtworkImage
 import ru.tgwave.stats.ui.components.FullscreenArtworkRequest
+import ru.tgwave.stats.ui.components.KaraokeLyricsOverlay
 import ru.tgwave.stats.ui.components.LocalArtworkViewer
 import ru.tgwave.stats.ui.components.YandexBottomBar
 import ru.tgwave.stats.ui.components.YandexMiniPlayerBar
@@ -89,6 +91,16 @@ import kotlin.math.roundToInt
 class MainActivity : ComponentActivity() {
 
     private val viewModel: MainViewModel by viewModels()
+
+    override fun onStart() {
+        super.onStart()
+        viewModel.onAppForegroundChanged(true)
+    }
+
+    override fun onStop() {
+        viewModel.onAppForegroundChanged(false)
+        super.onStop()
+    }
 
     override fun onResume() {
         super.onResume()
@@ -116,18 +128,41 @@ class MainActivity : ComponentActivity() {
                 val (hasAudioPermission, requestAudioPermission) = rememberAudioSyncPermissionState {
                     viewModel.refreshPermissions()
                 }
+                val activeTrackDetail = state.activeDetail as? DetailScreenState.Track
+                val isDetailOnLiveTrack = activeTrackDetail != null && liveNowPlaying != null &&
+                    liveNowPlaying!!.title.equals(activeTrackDetail.report.title, ignoreCase = true) &&
+                    (liveNowPlaying!!.artist.equals(activeTrackDetail.report.artistName, ignoreCase = true) ||
+                        liveNowPlaying!!.artist.contains(activeTrackDetail.report.primaryArtist, ignoreCase = true))
+                val isLyricsOnLiveTrack = state.lyricsUi.visible && liveNowPlaying != null &&
+                    liveNowPlaying!!.title.equals(state.lyricsUi.title, ignoreCase = true) &&
+                    (liveNowPlaying!!.artist.equals(state.lyricsUi.artist, ignoreCase = true) ||
+                        liveNowPlaying!!.artist.contains(state.lyricsUi.artist, ignoreCase = true))
+                val isMiniBarVisible = state.selectedTab != AppTab.SETTINGS &&
+                    state.activeDetail == null &&
+                    liveNowPlaying != null &&
+                    !(state.selectedTab == AppTab.WAVE && isHomeHeroVisible)
+                val isBeatVisuallyNeeded = !state.showWrappedStories && (
+                    isLyricsOnLiveTrack ||
+                        isDetailOnLiveTrack ||
+                        (state.activeDetail == null && state.selectedTab == AppTab.WAVE && isHomeHeroVisible) ||
+                        isMiniBarVisible
+                    )
                 val liveBeat = rememberLiveBeatFrame(
                     isPlaying = liveNowPlaying?.isPlaying == true,
                     positionMs = liveNowPlaying?.positionMs ?: 0L,
                     trackBpm = liveNowPlaying?.bpm ?: state.recentEvents.firstOrNull()?.bpm,
                     hasAudioPermission = hasAudioPermission,
-                    trackKey = liveNowPlaying?.let { "${it.artist}::${it.title}" }
+                    trackKey = liveNowPlaying?.let { "${it.artist}::${it.title}" },
+                    enabled = isBeatVisuallyNeeded
                 )
 
-                BackHandler(enabled = state.activeDetail != null) {
+                BackHandler(enabled = state.lyricsUi.visible) {
+                    viewModel.closeLyrics()
+                }
+                BackHandler(enabled = !state.lyricsUi.visible && state.activeDetail != null) {
                     viewModel.popDetail()
                 }
-                BackHandler(enabled = state.activeDetail == null && state.selectedTab == AppTab.SETTINGS) {
+                BackHandler(enabled = !state.lyricsUi.visible && state.activeDetail == null && state.selectedTab == AppTab.SETTINGS) {
                     viewModel.selectTab(AppTab.WAVE)
                 }
 
@@ -171,7 +206,8 @@ class MainActivity : ComponentActivity() {
                                                 liveNowPlaying = snap,
                                                 coverUrl = snap.coverUrl ?: hdMiniCover,
                                                 beat = liveBeat,
-                                                onClick = { viewModel.openTrack(snap.artist, snap.title) }
+                                                onClick = { viewModel.openLiveTrack() },
+                                                onOpenLyrics = { viewModel.openLiveLyrics() }
                                             )
                                         }
                                     }
@@ -206,6 +242,8 @@ class MainActivity : ComponentActivity() {
                                     onOpenArtist = viewModel::openArtist,
                                     onOpenGenre = viewModel::openGenre,
                                     onOpenTrack = viewModel::openTrack,
+                                    onOpenLiveTrack = viewModel::openLiveTrack,
+                                    onOpenLiveLyrics = viewModel::openLiveLyrics,
                                     onOpenDate = viewModel::openDateEvents,
                                     onHeroVisibilityChanged = { isHomeHeroVisible = it }
                                 )
@@ -229,7 +267,10 @@ class MainActivity : ComponentActivity() {
                                     onBack = { viewModel.selectTab(AppTab.WAVE) },
                                     onOpenNotificationSettings = ::openNotificationAccessSettings,
                                     onRequestIgnoreBattery = ::requestIgnoreBatteryOptimizations,
+                                    onOpenMiuiAutostart = ::openMiuiAutostartSettings,
+                                    onOpenMiuiBattery = ::openMiuiBatterySettings,
                                     onRequestAudioPermission = requestAudioPermission,
+                                    onUpdateAiSettings = viewModel::updateAiSettings,
                                     onRebindService = viewModel::rebindListenerService,
                                     onRefreshEnrichments = viewModel::refreshEnrichments,
                                     onExportCsv = { viewModel.exportCsv(this@MainActivity) },
@@ -263,10 +304,22 @@ class MainActivity : ComponentActivity() {
                         is DetailScreenState.Track -> TrackDetailScreen(
                             detail = detail.report,
                             periodLabel = detail.periodLabel,
+                            followLive = detail.followLive,
                             liveNowPlaying = liveNowPlaying,
                             liveBeat = liveBeat,
                             hasAudioPermission = hasAudioPermission,
+                            aiEnabled = state.aiSettings.enabled && state.aiSettings.apiKey.isNotBlank(),
                             onRequestAudioPermission = requestAudioPermission,
+                            onOpenLyrics = { artist, title, coverUrl, durMs, follow ->
+                                viewModel.openLyrics(artist, title, coverUrl, durMs, follow)
+                            },
+                            onSearchByLyrics = { snippet -> viewModel.searchTrackByLyrics(snippet) },
+                            onIdentifyWithAi = { artist, title, snippet ->
+                                viewModel.identifyTrackWithAi(artist, title, snippet)
+                            },
+                            onSaveManualEdit = { oldPrimary, oldTitle, newArtist, newTitle, newGenre, newYear ->
+                                viewModel.saveManualTrackEdit(oldPrimary, oldTitle, newArtist, newTitle, newGenre, newYear)
+                            },
                             onBack = viewModel::popDetail,
                             onOpenArtist = viewModel::openArtist,
                             onOpenGenre = viewModel::openGenre
@@ -301,6 +354,30 @@ class MainActivity : ComponentActivity() {
                         )
                     }
 
+                    if (state.lyricsUi.visible) {
+                        val lyr = state.lyricsUi
+                        val liveForLyrics = liveNowPlaying?.takeIf {
+                            it.title.equals(lyr.title, ignoreCase = true) &&
+                                (it.artist.equals(lyr.artist, ignoreCase = true) ||
+                                    it.artist.contains(lyr.artist, ignoreCase = true))
+                        }
+                        KaraokeLyricsOverlay(
+                            title = lyr.title,
+                            artist = lyr.artist,
+                            coverUrl = liveForLyrics?.coverUrl ?: lyr.coverUrl ?: hdMiniCover,
+                            directBitmap = if ((liveForLyrics?.coverUrl ?: lyr.coverUrl).isNullOrBlank()) liveForLyrics?.coverBitmap else null,
+                            isLiveTrack = liveForLyrics != null,
+                            liveNowPlaying = liveForLyrics,
+                            beat = if (liveForLyrics?.isPlaying == true) liveBeat else ru.tgwave.stats.ui.audio.BeatFrame.IDLE,
+                            lyrics = lyr.lyrics,
+                            isLoading = lyr.isLoading,
+                            errorMessage = lyr.errorMessage,
+                            onSeekTo = viewModel::seekPlayback,
+                            onRetry = viewModel::retryLyrics,
+                            onClose = viewModel::closeLyrics
+                        )
+                    }
+
                     ArtworkFullscreenOverlay(
                         request = fullscreenArtwork,
                         onDismiss = { fullscreenArtwork = null }
@@ -327,6 +404,64 @@ class MainActivity : ComponentActivity() {
         } catch (_: Throwable) {
             val fallback = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
             startActivity(fallback)
+        }
+    }
+
+    private fun openMiuiAutostartSettings() {
+        val candidates = listOf(
+            Intent().setComponent(
+                ComponentName(
+                    "com.miui.securitycenter",
+                    "com.miui.permcenter.autostart.AutoStartManagementActivity"
+                )
+            ),
+            Intent("miui.intent.action.APP_PERM_EDITOR").apply {
+                setClassName(
+                    "com.miui.securitycenter",
+                    "com.miui.permcenter.permissions.PermissionsEditorActivity"
+                )
+                putExtra("extra_pkgname", packageName)
+            },
+            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                data = Uri.parse("package:$packageName")
+            }
+        )
+        for (intent in candidates) {
+            try {
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                startActivity(intent)
+                return
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    private fun openMiuiBatterySettings() {
+        val candidates = listOf(
+            Intent("miui.intent.action.POWER_HIDE_MODE_APP_LIST").apply {
+                putExtra("package_name", packageName)
+                putExtra("package_label", getString(R.string.app_name))
+            },
+            Intent().setComponent(
+                ComponentName(
+                    "com.miui.powerkeeper",
+                    "com.miui.powerkeeper.ui.HiddenAppsConfigActivity"
+                )
+            ).apply {
+                putExtra("package_name", packageName)
+                putExtra("package_label", getString(R.string.app_name))
+            },
+            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                data = Uri.parse("package:$packageName")
+            }
+        )
+        for (intent in candidates) {
+            try {
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                startActivity(intent)
+                return
+            } catch (_: Throwable) {
+            }
         }
     }
 }

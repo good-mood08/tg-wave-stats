@@ -27,8 +27,14 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import ru.tgwave.stats.data.AiSettings
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -52,7 +58,10 @@ fun SettingsScreen(
     onBack: () -> Unit,
     onOpenNotificationSettings: () -> Unit,
     onRequestIgnoreBattery: () -> Unit,
+    onOpenMiuiAutostart: () -> Unit = {},
+    onOpenMiuiBattery: () -> Unit = {},
     onRequestAudioPermission: () -> Unit,
+    onUpdateAiSettings: (AiSettings) -> Unit = {},
     onRebindService: () -> Unit,
     onRefreshEnrichments: () -> Unit,
     onExportCsv: () -> Unit,
@@ -64,6 +73,7 @@ fun SettingsScreen(
 ) {
     var confirmClearAll by remember { mutableStateOf(false) }
     var devExpanded by remember { mutableStateOf(false) }
+    var aiExpanded by remember { mutableStateOf(false) }
 
     LazyColumn(
         modifier = Modifier
@@ -165,6 +175,54 @@ fun SettingsScreen(
                     buttonText = if (state.hasAudioPermission) "Активно" else "Включить бит-синк",
                     onClick = onRequestAudioPermission
                 )
+
+                // Xiaomi / MIUI background helper without persistent notification
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(YandexColors.SurfaceElevated)
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = "Xiaomi / MIUI: сбор без открытия приложения",
+                        color = YandexColors.TextPrimary,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 14.sp
+                    )
+                    Text(
+                        text = "Включи оба пункта один раз, чтобы система не усыпляла трекер после смахивания из недавних.",
+                        color = YandexColors.TextSecondary,
+                        fontSize = 12.sp
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(
+                            onClick = onOpenMiuiAutostart,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = Color(0xFF282830),
+                                contentColor = YandexColors.Yellow
+                            ),
+                            shape = RoundedCornerShape(50),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("Автозапуск MIUI", fontWeight = FontWeight.Bold, fontSize = 12.sp, maxLines = 1)
+                        }
+                        Button(
+                            onClick = onOpenMiuiBattery,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = Color(0xFF282830),
+                                contentColor = YandexColors.Yellow
+                            ),
+                            shape = RoundedCornerShape(50),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("Нет ограничений", fontWeight = FontWeight.Bold, fontSize = 12.sp, maxLines = 1)
+                        }
+                    }
+                }
 
                 if (state.hasNotificationAccess && !state.isListenerBound) {
                     Button(
@@ -336,6 +394,16 @@ fun SettingsScreen(
                     Text("Очистить всю историю", color = YandexColors.Danger)
                 }
             }
+        }
+
+        // Optional open-source AI fallback (disabled by default)
+        item {
+            AiFallbackSettingsCard(
+                settings = state.aiSettings,
+                expanded = aiExpanded,
+                onToggleExpanded = { aiExpanded = !aiExpanded },
+                onSave = onUpdateAiSettings
+            )
         }
 
         // Collapsible Developer section (collapsed by default)
@@ -523,6 +591,189 @@ private fun PermissionChecklistRow(
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp)
         ) {
             Text(buttonText, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun AiFallbackSettingsCard(
+    settings: AiSettings,
+    expanded: Boolean,
+    onToggleExpanded: () -> Unit,
+    onSave: (AiSettings) -> Unit
+) {
+    var enabled by remember(settings.enabled) { mutableStateOf(settings.enabled) }
+    var preset by remember(settings.preset) { mutableStateOf(settings.preset) }
+    var baseUrl by remember(settings.baseUrl) { mutableStateOf(settings.baseUrl) }
+    var model by remember(settings.model) { mutableStateOf(settings.model) }
+    var apiKey by remember(settings.apiKey) { mutableStateOf(settings.apiKey) }
+
+    val fieldColors = OutlinedTextFieldDefaults.colors(
+        focusedTextColor = YandexColors.TextPrimary,
+        unfocusedTextColor = YandexColors.TextPrimary,
+        focusedBorderColor = YandexColors.Yellow,
+        unfocusedBorderColor = Color.White.copy(alpha = 0.2f),
+        focusedLabelColor = YandexColors.Yellow,
+        unfocusedLabelColor = YandexColors.TextSecondary,
+        cursorColor = YandexColors.Yellow
+    )
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(22.dp))
+            .background(YandexColors.Surface)
+            .padding(18.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(10.dp))
+                .clickable(onClick = onToggleExpanded)
+                .padding(vertical = 2.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "ИИ-помощник (крайний случай)",
+                    color = YandexColors.TextPrimary,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = if (settings.enabled && settings.apiKey.isNotBlank()) "Включён · ${settings.model}" else "Выключен (только если каталоги не нашли)",
+                    color = if (settings.enabled && settings.apiKey.isNotBlank()) YandexColors.WaveEmerald else YandexColors.TextSecondary,
+                    fontSize = 11.sp
+                )
+            }
+            Text(
+                text = if (expanded) "▴" else "▾",
+                color = YandexColors.TextMuted,
+                fontSize = 16.sp,
+                fontWeight = FontWeight.Bold
+            )
+        }
+
+        if (expanded) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Использовать открытую модель",
+                    color = YandexColors.TextPrimary,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Medium,
+                    modifier = Modifier.weight(1f)
+                )
+                Switch(
+                    checked = enabled,
+                    onCheckedChange = { enabled = it },
+                    colors = SwitchDefaults.colors(
+                        checkedThumbColor = Color.Black,
+                        checkedTrackColor = YandexColors.Yellow
+                    )
+                )
+            }
+
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                listOf(
+                    AiSettings.PRESET_OPENROUTER to "OpenRouter (free)",
+                    AiSettings.PRESET_GROQ to "Groq (Llama)",
+                    AiSettings.PRESET_CUSTOM to "Свой URL"
+                ).forEach { (id, label) ->
+                    val sel = preset == id
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .background(if (sel) YandexColors.Yellow else YandexColors.SurfaceElevated)
+                            .clickable {
+                                preset = id
+                                when (id) {
+                                    AiSettings.PRESET_OPENROUTER -> {
+                                        baseUrl = AiSettings.OPENROUTER_URL
+                                        model = AiSettings.OPENROUTER_MODEL
+                                    }
+                                    AiSettings.PRESET_GROQ -> {
+                                        baseUrl = AiSettings.GROQ_URL
+                                        model = AiSettings.GROQ_MODEL
+                                    }
+                                }
+                            }
+                            .padding(horizontal = 10.dp, vertical = 6.dp)
+                    ) {
+                        Text(
+                            text = label,
+                            color = if (sel) YandexColors.OnYellow else YandexColors.TextPrimary,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+            }
+
+            OutlinedTextField(
+                value = apiKey,
+                onValueChange = { apiKey = it },
+                label = { Text("API-ключ") },
+                singleLine = true,
+                visualTransformation = PasswordVisualTransformation(),
+                colors = fieldColors,
+                modifier = Modifier.fillMaxWidth()
+            )
+            OutlinedTextField(
+                value = model,
+                onValueChange = { model = it },
+                label = { Text("Модель (например openrouter/free)") },
+                singleLine = true,
+                colors = fieldColors,
+                modifier = Modifier.fillMaxWidth()
+            )
+            if (preset == AiSettings.PRESET_CUSTOM) {
+                OutlinedTextField(
+                    value = baseUrl,
+                    onValueChange = { baseUrl = it },
+                    label = { Text("OpenAI-совместимый URL") },
+                    singleLine = true,
+                    colors = fieldColors,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+
+            Text(
+                text = "Вызывается только когда Яндекс Музыка, MusicBrainz, Deezer и iTunes не нашли трек — или вручную в «Уточнить трек».",
+                color = YandexColors.TextMuted,
+                fontSize = 11.sp
+            )
+
+            Button(
+                onClick = {
+                    onSave(
+                        AiSettings(
+                            enabled = enabled,
+                            preset = preset,
+                            baseUrl = baseUrl.trim(),
+                            model = model.trim(),
+                            apiKey = apiKey.trim()
+                        )
+                    )
+                },
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = YandexColors.Yellow,
+                    contentColor = YandexColors.OnYellow
+                ),
+                shape = RoundedCornerShape(50),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text("Сохранить настройки ИИ", fontWeight = FontWeight.Bold)
+            }
         }
     }
 }

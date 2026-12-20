@@ -1,14 +1,22 @@
 package ru.tgwave.stats.data
 
+import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import ru.tgwave.stats.domain.GenreMapper
+import ru.tgwave.stats.service.BackgroundJobs
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
+import java.util.Calendar
 import java.util.Locale
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.round
 
 data class EnrichedTrackInfo(
     val genre: String,
@@ -17,292 +25,464 @@ data class EnrichedTrackInfo(
     val canonicalArtist: String? = null,
     val canonicalTitle: String? = null,
     val releaseYear: Int? = null,
-    val bpm: Int? = null
+    val bpm: Int? = null,
+    val isVerified: Boolean = false,
+    val wasOffline: Boolean = false
 )
 
-class MetadataEnricher(private val db: StatsDatabaseHelper) {
+class MetadataEnricher(
+    private val context: Context,
+    private val db: StatsDatabaseHelper,
+    private val aiResolver: AiTrackResolver
+) {
+
+    private val currentYear: Int = Calendar.getInstance().get(Calendar.YEAR)
 
     private data class YandexArtistMatch(
         val catalogName: String?,
         val photoUrl: String?,
-        val genre: String?
+        val genres: List<String>
     )
 
-    private data class YandexTrackMatch(
+    private data class CandidateMatch(
+        val source: String,
+        val artist: String,
+        val title: String,
+        val albumTitle: String?,
         val coverUrl: String?,
-        val artistPhotoUrl: String?,
-        val artistName: String?,
-        val trackTitle: String?,
+        val artistImageUrl: String?,
         val releaseYear: Int?,
-        val genre: String?
+        val genres: List<String>,
+        val deezerTrackId: Long? = null,
+        val score: Float,
+        val isCompilation: Boolean,
+        val isOriginalMbDate: Boolean = false
     )
 
-    suspend fun enrich(artist: String, title: String, forceRefresh: Boolean = false): EnrichedTrackInfo =
-        withContext(Dispatchers.IO) {
-            val cleanArtist = artist.trim()
-            val cleanTitle = title.trim()
-            val isUnknownArtist = cleanArtist.isBlank() || cleanArtist == "Неизвестный артист"
-            val lookupKey = "${cleanArtist.lowercase(Locale.ROOT)}::${cleanTitle.lowercase(Locale.ROOT)}"
+    private data class ModifierFlags(
+        val remix: Boolean,
+        val slowed: Boolean,
+        val spedUp: Boolean,
+        val live: Boolean,
+        val acoustic: Boolean,
+        val cover: Boolean,
+        val instrumental: Boolean
+    )
 
-            if (!forceRefresh) {
-                val cached = db.getCachedEnrichment(lookupKey)
-                val isFresh = cached != null && (
+    suspend fun enrich(
+        artist: String,
+        title: String,
+        forceRefresh: Boolean = false,
+        allowAiFallback: Boolean = true
+    ): EnrichedTrackInfo = withContext(Dispatchers.IO) {
+        val cleanArtist = artist.trim()
+        val cleanTitle = title.trim()
+        val isUnknownArtist = cleanArtist.isBlank() || cleanArtist == "Неизвестный артист"
+        val lookupKey = "${cleanArtist.lowercase(Locale.ROOT)}::${cleanTitle.lowercase(Locale.ROOT)}"
+
+        if (!forceRefresh) {
+            val cached = db.getCachedEnrichment(lookupKey)
+            val isFresh = cached != null && (
+                (cached.isVerified && !cached.coverUrl.isNullOrBlank()) ||
                     (cached.releaseYear != null && !cached.coverUrl.isNullOrBlank() && cached.bpm != null) ||
-                        (System.currentTimeMillis() - cached.updatedAt < 1_800_000L && cached.releaseYear != null)
+                    (System.currentTimeMillis() - cached.updatedAt < 6L * 3_600_000L && cached.releaseYear != null)
                 )
-                if (isFresh) {
-                    return@withContext EnrichedTrackInfo(
-                        genre = cached.genre,
-                        coverUrl = cached.coverUrl,
-                        artistImageUrl = cached.artistImageUrl,
-                        canonicalArtist = cached.canonicalArtist,
-                        canonicalTitle = cached.canonicalTitle,
-                        releaseYear = cached.releaseYear,
-                        bpm = cached.bpm
-                    )
+            if (isFresh && cached != null) {
+                return@withContext EnrichedTrackInfo(
+                    genre = cached.genre,
+                    coverUrl = cached.coverUrl,
+                    artistImageUrl = cached.artistImageUrl,
+                    canonicalArtist = cached.canonicalArtist,
+                    canonicalTitle = cached.canonicalTitle,
+                    releaseYear = cached.releaseYear,
+                    bpm = cached.bpm,
+                    isVerified = cached.isVerified,
+                    wasOffline = false
+                )
+            }
+        }
+
+        if (cleanTitle.isBlank()) {
+            return@withContext EnrichedTrackInfo(
+                genre = GenreMapper.DEFAULT_TG_GENRE,
+                coverUrl = null,
+                artistImageUrl = null,
+                isVerified = false,
+                wasOffline = false
+            )
+        }
+
+        if (!isNetworkAvailable(context)) {
+            BackgroundJobs.scheduleOfflineSync(context)
+            return@withContext EnrichedTrackInfo(
+                genre = GenreMapper.inferGenreFromText(cleanArtist, cleanTitle),
+                coverUrl = null,
+                artistImageUrl = null,
+                canonicalArtist = null,
+                canonicalTitle = null,
+                releaseYear = null,
+                bpm = null,
+                isVerified = false,
+                wasOffline = true
+            )
+        }
+
+        val result = runCatalogPipeline(
+            rawArtist = cleanArtist,
+            rawTitle = cleanTitle,
+            isUnknownArtist = isUnknownArtist,
+            allowAiFallback = allowAiFallback
+        )
+
+        db.putCachedEnrichment(
+            EnrichmentRecord(
+                lookupKey = lookupKey,
+                canonicalArtist = result.canonicalArtist,
+                canonicalTitle = result.canonicalTitle,
+                genre = result.genre,
+                coverUrl = result.coverUrl,
+                artistImageUrl = result.artistImageUrl,
+                releaseYear = result.releaseYear,
+                bpm = result.bpm,
+                isVerified = result.isVerified,
+                updatedAt = System.currentTimeMillis()
+            )
+        )
+        result
+    }
+
+    suspend fun lookupByExactArtistAndTitle(
+        officialArtist: String,
+        officialTitle: String
+    ): EnrichedTrackInfo = withContext(Dispatchers.IO) {
+        if (!isNetworkAvailable(context)) {
+            return@withContext EnrichedTrackInfo(
+                genre = GenreMapper.inferGenreFromText(officialArtist, officialTitle),
+                coverUrl = null,
+                artistImageUrl = null,
+                canonicalArtist = officialArtist,
+                canonicalTitle = officialTitle,
+                isVerified = false,
+                wasOffline = true
+            )
+        }
+        runCatalogPipeline(
+            rawArtist = officialArtist.trim(),
+            rawTitle = officialTitle.trim(),
+            isUnknownArtist = false,
+            allowAiFallback = false
+        )
+    }
+
+    private suspend fun runCatalogPipeline(
+        rawArtist: String,
+        rawTitle: String,
+        isUnknownArtist: Boolean,
+        allowAiFallback: Boolean
+    ): EnrichedTrackInfo {
+        var pass = executeCatalogSearch(rawArtist, rawTitle, isUnknownArtist)
+
+        // Swapped (title, artist) fallback for Telegram files formatted as "Title - Artist"
+        val bestInitialScore = pass.candidates.maxOfOrNull { it.score } ?: 0f
+        if (!isUnknownArtist && bestInitialScore < 0.72f && rawTitle.isNotBlank()) {
+            val swapped = executeCatalogSearch(rawTitle, rawArtist, isUnknownArtist = false)
+            val bestSwappedScore = swapped.candidates.maxOfOrNull { it.score } ?: 0f
+            if (bestSwappedScore >= 0.74f && bestSwappedScore > bestInitialScore + 0.08f) {
+                pass = swapped
+            }
+        }
+
+        val strongCandidates = pass.candidates.filter { it.score >= 0.70f }.sortedByDescending { it.score }
+        var isVerified = strongCandidates.any { it.score >= 0.75f }
+        var finalCandidates = strongCandidates
+        var extraGenres = pass.artistGenres
+        var extraArtistImg = pass.artistPhoto
+
+        // Extreme fallback: optional open-source LLM (disabled by default in Settings)
+        var aiHint: AiResolvedTrack? = null
+        if (!isVerified && allowAiFallback && aiResolver.isEnabled()) {
+            aiHint = aiResolver.resolveTrack(rawArtist, rawTitle)
+            if (aiHint != null) {
+                val followUp = executeCatalogSearch(aiHint.artist, aiHint.title, isUnknownArtist = false)
+                val followStrong = followUp.candidates.filter { it.score >= 0.68f }.sortedByDescending { it.score }
+                if (followStrong.isNotEmpty()) {
+                    finalCandidates = followStrong
+                    extraGenres = extraGenres + followUp.artistGenres
+                    extraArtistImg = extraArtistImg ?: followUp.artistPhoto
+                }
+                isVerified = true
+            }
+        }
+
+        // Canonical artist & title (official catalog names when confident)
+        val officialPick = pickOfficialMetadata(finalCandidates)
+        val canonicalArtist = when {
+            officialPick != null && officialPick.score >= 0.75f -> officialPick.artist
+            aiHint != null -> aiHint.artist
+            isUnknownArtist -> null
+            else -> rawArtist
+        }
+        val canonicalTitle = when {
+            officialPick != null && officialPick.score >= 0.75f -> officialPick.title
+            aiHint != null -> aiHint.title
+            else -> rawTitle
+        }
+
+        // Fetch Deezer BPM & exact release date for the best Deezer match
+        val bestDeezer = finalCandidates.firstOrNull { it.deezerTrackId != null }
+        var deezerBpm: Int? = null
+        var deezerDetailYear: Int? = null
+        var deezerDetailAlbumIsComp = bestDeezer?.isCompilation ?: false
+        if (bestDeezer?.deezerTrackId != null) {
+            val trackJson = runCatching {
+                fetchJson("https://api.deezer.com/track/${bestDeezer.deezerTrackId}", timeoutMs = 4500)
+            }.getOrNull()
+            if (trackJson != null) {
+                val rawBpm = trackJson.optDouble("bpm", 0.0)
+                if (rawBpm in 50.0..220.0) {
+                    deezerBpm = round(rawBpm).toInt()
+                }
+                deezerDetailYear = trackJson.optString("release_date", "")
+                    .take(4).toIntOrNull()?.takeIf { it in 1950..currentYear }
+                val albTitle = trackJson.optJSONObject("album")?.optString("title", "")
+                if (!albTitle.isNullOrBlank()) {
+                    deezerDetailAlbumIsComp = deezerDetailAlbumIsComp || isCompilationOrReissue(albTitle)
                 }
             }
+        }
 
-            if (cleanTitle.isBlank()) {
-                return@withContext EnrichedTrackInfo(
-                    genre = GenreMapper.DEFAULT_TG_GENRE,
-                    coverUrl = null,
-                    artistImageUrl = null
-                )
+        // Earliest verified ORIGINAL release year (never compilation/reissue/cover)
+        val releaseYear = pickEarliestOriginalYear(
+            candidates = finalCandidates,
+            deezerDetailYear = deezerDetailYear,
+            deezerIsCompilation = deezerDetailAlbumIsComp,
+            aiYear = aiHint?.releaseYear
+        )
+
+        // Best HD cover & artist portrait
+        val bestCover = finalCandidates
+            .sortedWith(
+                compareByDescending<CandidateMatch> {
+                    when (it.source) {
+                        "yandex" -> 3
+                        "deezer" -> 2
+                        else -> 1
+                    }
+                }.thenByDescending { it.score }
+            )
+            .firstNotNullOfOrNull { it.coverUrl?.takeIf { u -> u.isNotBlank() } }
+
+        val bestArtistImg = extraArtistImg
+            ?: finalCandidates.firstNotNullOfOrNull { it.artistImageUrl?.takeIf { u -> u.isNotBlank() } }
+            ?: bestCover
+
+        // Genre voting across track/album/artist tags -> 14 compact base genres
+        val genreCandidates = mutableListOf<String?>()
+        finalCandidates.forEach { genreCandidates.addAll(it.genres) }
+        genreCandidates.addAll(extraGenres)
+        aiHint?.genre?.let { genreCandidates.add(it) }
+
+        val finalGenre = GenreMapper.pickBestGenre(
+            candidates = genreCandidates,
+            artist = canonicalArtist ?: rawArtist,
+            title = canonicalTitle
+        )
+
+        return EnrichedTrackInfo(
+            genre = finalGenre,
+            coverUrl = bestCover ?: bestArtistImg,
+            artistImageUrl = bestArtistImg,
+            canonicalArtist = canonicalArtist,
+            canonicalTitle = canonicalTitle,
+            releaseYear = releaseYear,
+            bpm = deezerBpm,
+            isVerified = isVerified,
+            wasOffline = false
+        )
+    }
+
+    private data class SearchPassResult(
+        val candidates: List<CandidateMatch>,
+        val artistPhoto: String?,
+        val artistGenres: List<String>
+    )
+
+    private fun executeCatalogSearch(
+        cleanArtist: String,
+        cleanTitle: String,
+        isUnknownArtist: Boolean
+    ): SearchPassResult {
+        val strippedArtist = stripNoise(cleanArtist)
+        val strippedTitle = stripNoise(cleanTitle)
+        val wantMods = detectModifiers("$cleanArtist $cleanTitle")
+        val candidates = mutableListOf<CandidateMatch>()
+        var artistPhoto: String? = null
+        val artistGenres = mutableListOf<String>()
+
+        // Prepare transliteration variant if artist/title looks Latin (helps Russian songs typed in translit)
+        val cyrArtist = if (!isUnknownArtist && isMostlyLatin(strippedArtist)) {
+            transliterateLatinToCyrillic(strippedArtist)
+        } else null
+        val cyrTitle = if (isMostlyLatin(strippedTitle)) {
+            transliterateLatinToCyrillic(strippedTitle)
+        } else null
+
+        // 1. Yandex Music artist resolution + tracks
+        var catalogArtistName: String? = null
+        if (!isUnknownArtist) {
+            val yaArtist = resolveYandexArtist(cleanArtist)
+                ?: cyrArtist?.let { resolveYandexArtist(it) }
+                ?: if (strippedArtist.isNotBlank() && !strippedArtist.equals(cleanArtist, true)) {
+                    resolveYandexArtist(strippedArtist)
+                } else null
+            if (yaArtist != null) {
+                catalogArtistName = yaArtist.catalogName
+                artistPhoto = yaArtist.photoUrl
+                artistGenres.addAll(yaArtist.genres)
             }
+        }
 
-            val strippedArtist = stripFeatAndBrackets(cleanArtist)
-            val strippedTitle = stripFeatAndBrackets(cleanTitle)
-
-            // Stage 1: Resolve artist alias & official portrait via Yandex Music (e.g. полматери -> плм)
-            val yandexArtist = if (!isUnknownArtist) {
-                resolveYandexArtist(cleanArtist)
-                    ?: if (strippedArtist.isNotBlank() && !strippedArtist.equals(cleanArtist, ignoreCase = true)) {
-                        resolveYandexArtist(strippedArtist)
-                    } else null
-            } else {
-                null
-            }
-            val catalogArtistName = yandexArtist?.catalogName
-
-            // Stage 2: Exact track lookup via Yandex Music
-            val yandexTrack = searchYandexTrack(
+        val yandexQueries = linkedSetOf<String>()
+        if (isUnknownArtist) {
+            yandexQueries.add(cleanTitle)
+            if (strippedTitle.isNotBlank()) yandexQueries.add(strippedTitle)
+        } else {
+            if (!catalogArtistName.isNullOrBlank()) yandexQueries.add("$catalogArtistName $strippedTitle")
+            yandexQueries.add("$strippedArtist $strippedTitle")
+            if (cyrArtist != null && cyrTitle != null) yandexQueries.add("$cyrArtist $cyrTitle")
+            if (cyrArtist != null) yandexQueries.add("$cyrArtist $strippedTitle")
+        }
+        candidates.addAll(
+            searchYandexTracks(
+                queries = yandexQueries.take(3),
                 cleanArtist = cleanArtist,
                 strippedArtist = strippedArtist,
                 catalogArtistName = catalogArtistName,
                 cleanTitle = cleanTitle,
                 strippedTitle = strippedTitle,
+                wantMods = wantMods,
                 isUnknownArtist = isUnknownArtist
             )
+        )
 
-            val needFallbackCoverOrYear = yandexTrack?.coverUrl.isNullOrBlank() || yandexTrack?.releaseYear == null
-            val needFallbackArtistImg = (yandexArtist?.photoUrl ?: yandexTrack?.artistPhotoUrl).isNullOrBlank()
+        // 2. MusicBrainz (uncensored original first-release-date + tags)
+        candidates.addAll(
+            searchMusicBrainz(
+                cleanArtist = cleanArtist,
+                strippedArtist = strippedArtist,
+                catalogArtistName = catalogArtistName,
+                cleanTitle = cleanTitle,
+                strippedTitle = strippedTitle,
+                wantMods = wantMods,
+                isUnknownArtist = isUnknownArtist
+            )
+        )
 
-            val rawQuery = if (isUnknownArtist) cleanTitle else "${catalogArtistName ?: cleanArtist} $cleanTitle"
-            val fallbackRawQuery = if (isUnknownArtist) strippedTitle else "$strippedArtist $strippedTitle".trim()
+        // 3. Deezer (BPM, HD covers, portraits, uncensored catalog)
+        val mainQuery = if (isUnknownArtist) strippedTitle else "${catalogArtistName ?: strippedArtist} $strippedTitle"
+        val fallbackQuery = if (isUnknownArtist) cleanTitle else "$strippedArtist $strippedTitle"
+        candidates.addAll(
+            searchDeezerTracks(
+                queries = linkedSetOf(mainQuery, fallbackQuery).filter { it.isNotBlank() }.take(2),
+                cleanArtist = cleanArtist,
+                strippedArtist = strippedArtist,
+                catalogArtistName = catalogArtistName,
+                cleanTitle = cleanTitle,
+                strippedTitle = strippedTitle,
+                wantMods = wantMods,
+                isUnknownArtist = isUnknownArtist
+            )
+        )
 
-            // Stage 3a: iTunes RU fallback with strict title + artist verification
-            var itunesGenre: String? = null
-            var itunesCover: String? = null
-            var itunesArtistName: String? = null
-            var itunesTrackName: String? = null
-            var itunesReleaseYear: Int? = null
-            if (needFallbackCoverOrYear) {
-                try {
-                    var results = queryItunes(rawQuery)
-                    if ((results == null || results.length() == 0) &&
-                        fallbackRawQuery.isNotBlank() &&
-                        !fallbackRawQuery.equals(rawQuery, ignoreCase = true)
-                    ) {
-                        results = queryItunes(fallbackRawQuery)
-                    }
-                    if (results != null && results.length() > 0) {
-                        var bestObj: JSONObject? = null
-                        for (i in 0 until results.length()) {
-                            val candidate = results.optJSONObject(i) ?: continue
-                            val candArtist = candidate.optString("artistName", "")
-                            val candTrack = candidate.optString("trackName", "")
-                            val matched = if (isUnknownArtist) {
-                                matchesUnknownTitle(cleanTitle, candArtist, candTrack)
-                            } else {
-                                titlesMatch(cleanTitle, candTrack) &&
-                                    artistsMatch(candArtist, cleanArtist, strippedArtist, catalogArtistName)
-                            }
-                            if (matched) {
-                                bestObj = candidate
-                                break
-                            }
-                        }
-                        if (bestObj != null) {
-                            itunesGenre = GenreMapper.normalizeApiGenre(bestObj.optString("primaryGenreName", ""))
-                            val art100 = bestObj.optString("artworkUrl100", "")
-                            if (art100.isNotBlank()) {
-                                itunesCover = art100.replace("100x100bb", "600x600bb")
-                            }
-                            itunesArtistName = bestObj.optString("artistName", "").takeIf { it.isNotBlank() }
-                            itunesTrackName = bestObj.optString("trackName", "").takeIf { it.isNotBlank() }
-                            itunesReleaseYear = bestObj.optString("releaseDate", "")
-                                .take(4)
-                                .toIntOrNull()
-                                ?.takeIf { it in 1900..2035 }
-                        }
-                    }
-                } catch (_: Throwable) {
-                    // Offline or timeout
+        // 4. iTunes RU + iTunes US (catches RU-delisted/banned tracks!)
+        val needItunes = candidates.none { it.score >= 0.80f && it.coverUrl != null && it.releaseYear != null }
+        if (needItunes) {
+            val itunesQueries = linkedSetOf(mainQuery, fallbackQuery).filter { it.isNotBlank() }.take(2)
+            for (country in listOf("RU", "US")) {
+                candidates.addAll(
+                    searchItunesTracks(
+                        queries = itunesQueries,
+                        country = country,
+                        cleanArtist = cleanArtist,
+                        strippedArtist = strippedArtist,
+                        catalogArtistName = catalogArtistName,
+                        cleanTitle = cleanTitle,
+                        strippedTitle = strippedTitle,
+                        wantMods = wantMods,
+                        isUnknownArtist = isUnknownArtist
+                    )
+                )
+                if (country == "RU" && candidates.any { it.source == "itunes_RU" && it.score >= 0.82f }) {
+                    break
                 }
             }
-
-            // Stage 3b: Deezer lookup for BPM, missing artwork, or release year
-            var deezerArtistImg: String? = null
-            var deezerCover: String? = null
-            var deezerArtistName: String? = null
-            var deezerTrackName: String? = null
-            var deezerReleaseYear: Int? = null
-            var deezerBpm: Int? = null
-            run {
-                try {
-                    var data = queryDeezer(rawQuery)
-                    if ((data == null || data.length() == 0) &&
-                        fallbackRawQuery.isNotBlank() &&
-                        !fallbackRawQuery.equals(rawQuery, ignoreCase = true)
-                    ) {
-                        data = queryDeezer(fallbackRawQuery)
-                    }
-                    if (data != null && data.length() > 0) {
-                        var item: JSONObject? = null
-                        for (i in 0 until data.length()) {
-                            val candidate = data.optJSONObject(i) ?: continue
-                            val candArtist = candidate.optJSONObject("artist")?.optString("name", "").orEmpty()
-                            val candTrack = candidate.optString("title", "")
-                            val matched = if (isUnknownArtist) {
-                                matchesUnknownTitle(cleanTitle, candArtist, candTrack)
-                            } else {
-                                titlesMatch(cleanTitle, candTrack) &&
-                                    artistsMatch(candArtist, cleanArtist, strippedArtist, catalogArtistName)
-                            }
-                            if (matched) {
-                                item = candidate
-                                break
-                            }
-                        }
-                        if (item != null) {
-                            val artistObj = item.optJSONObject("artist")
-                            val albumObj = item.optJSONObject("album")
-                            deezerArtistImg = artistObj?.optString("picture_xl")?.takeIf { it.isNotBlank() }
-                                ?: artistObj?.optString("picture_big")?.takeIf { it.isNotBlank() }
-                                ?: artistObj?.optString("picture_medium")?.takeIf { it.isNotBlank() }
-                            deezerCover = albumObj?.optString("cover_xl")?.takeIf { it.isNotBlank() }
-                                ?: albumObj?.optString("cover_big")?.takeIf { it.isNotBlank() }
-                                ?: albumObj?.optString("cover_medium")?.takeIf { it.isNotBlank() }
-                            deezerArtistName = artistObj?.optString("name")?.takeIf { it.isNotBlank() }
-                            deezerTrackName = item.optString("title")?.takeIf { it.isNotBlank() }
-
-                            val trackId = item.optLong("id", 0L)
-                            if (trackId > 0L) {
-                                val trackJson = runCatching {
-                                    fetchJson("https://api.deezer.com/track/$trackId", timeoutMs = 4000)
-                                }.getOrNull()
-                                if (yandexTrack?.releaseYear == null && itunesReleaseYear == null) {
-                                    deezerReleaseYear = trackJson?.optString("release_date", "")
-                                        ?.take(4)
-                                        ?.toIntOrNull()
-                                        ?.takeIf { it in 1900..2035 }
-                                }
-                                val rawBpm = trackJson?.optDouble("bpm", 0.0) ?: 0.0
-                                if (rawBpm in 50.0..220.0) {
-                                    deezerBpm = kotlin.math.round(rawBpm).toInt()
-                                }
-                            }
-                        }
-                    }
-
-                    // Last-resort direct Deezer artist portrait lookup
-                    if (needFallbackArtistImg && deezerArtistImg == null && !isUnknownArtist) {
-                        val artQuery = URLEncoder.encode(catalogArtistName ?: cleanArtist, "UTF-8")
-                        val artJson = fetchJson("https://api.deezer.com/search/artist?q=$artQuery&limit=3", timeoutMs = 4000)
-                        val artistsData = artJson?.optJSONArray("data")
-                        if (artistsData != null) {
-                            for (i in 0 until artistsData.length()) {
-                                val aObj = artistsData.optJSONObject(i) ?: continue
-                                val aName = aObj.optString("name", "")
-                                if (artistsMatch(aName, cleanArtist, strippedArtist, catalogArtistName)) {
-                                    deezerArtistImg = aObj.optString("picture_xl").takeIf { it.isNotBlank() }
-                                        ?: aObj.optString("picture_big").takeIf { it.isNotBlank() }
-                                    break
-                                }
-                            }
-                        }
-                    }
-                } catch (_: Throwable) {
-                    // Offline or timeout
-                }
-            }
-
-            val candidateArtist = yandexTrack?.artistName ?: itunesArtistName ?: deezerArtistName
-            val candidateTitle = yandexTrack?.trackTitle ?: itunesTrackName ?: deezerTrackName
-
-            val resolvedArtist: String?
-            val resolvedTitle: String?
-            if (isUnknownArtist && candidateArtist != null &&
-                matchesUnknownTitle(cleanTitle, candidateArtist, candidateTitle.orEmpty())
-            ) {
-                resolvedArtist = candidateArtist
-                resolvedTitle = candidateTitle
-            } else {
-                resolvedArtist = if (isUnknownArtist) null else cleanArtist
-                resolvedTitle = cleanTitle
-            }
-
-            val finalGenre = yandexTrack?.genre
-                ?: itunesGenre
-                ?: yandexArtist?.genre
-                ?: GenreMapper.inferGenreFromText(
-                    resolvedArtist ?: cleanArtist,
-                    resolvedTitle ?: cleanTitle
-                )
-            val resolvedTrackCover = yandexTrack?.coverUrl ?: deezerCover ?: itunesCover
-            val finalArtistImg = yandexArtist?.photoUrl
-                ?: yandexTrack?.artistPhotoUrl
-                ?: deezerArtistImg
-                ?: resolvedTrackCover
-            val finalCover = resolvedTrackCover ?: finalArtistImg
-            val finalReleaseYear = yandexTrack?.releaseYear ?: itunesReleaseYear ?: deezerReleaseYear
-
-            db.putCachedEnrichment(
-                EnrichmentRecord(
-                    lookupKey = lookupKey,
-                    canonicalArtist = resolvedArtist,
-                    canonicalTitle = resolvedTitle,
-                    genre = finalGenre,
-                    coverUrl = finalCover,
-                    artistImageUrl = finalArtistImg,
-                    releaseYear = finalReleaseYear,
-                    bpm = deezerBpm,
-                    updatedAt = System.currentTimeMillis()
-                )
-            )
-
-            EnrichedTrackInfo(
-                genre = finalGenre,
-                coverUrl = finalCover,
-                artistImageUrl = finalArtistImg,
-                canonicalArtist = resolvedArtist,
-                canonicalTitle = resolvedTitle,
-                releaseYear = finalReleaseYear,
-                bpm = deezerBpm
-            )
         }
 
+        // Last-resort Deezer artist portrait lookup
+        if (artistPhoto.isNullOrBlank() && !isUnknownArtist && candidates.none { !it.artistImageUrl.isNullOrBlank() }) {
+            artistPhoto = fetchDeezerArtistPhoto(catalogArtistName ?: strippedArtist, cleanArtist, strippedArtist, catalogArtistName)
+        }
+
+        return SearchPassResult(
+            candidates = candidates,
+            artistPhoto = artistPhoto,
+            artistGenres = artistGenres
+        )
+    }
+
+    private fun pickOfficialMetadata(candidates: List<CandidateMatch>): CandidateMatch? {
+        if (candidates.isEmpty()) return null
+        val topScore = candidates.maxOf { it.score }
+        val nearTop = candidates.filter { it.score >= max(0.75f, topScore - 0.08f) }
+        if (nearTop.isEmpty()) return null
+        return nearTop.maxWithOrNull(
+            compareBy<CandidateMatch>(
+                { if (it.source == "yandex" && hasCyrillic(it.artist)) 3 else if (it.source == "musicbrainz") 2 else 1 },
+                { if (!it.isCompilation) 1 else 0 },
+                { it.score }
+            )
+        )
+    }
+
+    private fun pickEarliestOriginalYear(
+        candidates: List<CandidateMatch>,
+        deezerDetailYear: Int?,
+        deezerIsCompilation: Boolean,
+        aiYear: Int?
+    ): Int? {
+        val originalYears = mutableListOf<Int>()
+        val fallbackYears = mutableListOf<Int>()
+
+        for (c in candidates) {
+            val y = c.releaseYear ?: continue
+            if (y !in 1950..currentYear) continue
+            if (!c.isCompilation && c.score >= 0.72f) {
+                originalYears.add(y)
+                if (c.isOriginalMbDate) originalYears.add(y)
+            } else if (c.score >= 0.78f) {
+                fallbackYears.add(y)
+            }
+        }
+        if (deezerDetailYear != null && deezerDetailYear in 1950..currentYear) {
+            if (!deezerIsCompilation) originalYears.add(deezerDetailYear) else fallbackYears.add(deezerDetailYear)
+        }
+
+        return when {
+            originalYears.isNotEmpty() -> originalYears.min()
+            fallbackYears.isNotEmpty() -> fallbackYears.min()
+            aiYear != null && aiYear in 1950..currentYear -> aiYear
+            else -> null
+        }
+    }
+
     private fun resolveYandexArtist(artistQuery: String): YandexArtistMatch? {
+        if (artistQuery.isBlank()) return null
         return try {
             val encoded = URLEncoder.encode(artistQuery, "UTF-8")
             val suggestJson = fetchJson("https://api.music.yandex.net/search/suggest?part=$encoded")
             val best = suggestJson?.optJSONObject("result")?.optJSONObject("best")
             if (best != null && best.optString("type") == "artist") {
-                val res = best.optJSONObject("result")
-                if (res != null) {
-                    return parseYandexArtistObject(res)
-                }
+                best.optJSONObject("result")?.let { return parseYandexArtistObject(it) }
             }
 
             val searchJson = fetchJson("https://api.music.yandex.net/search?text=$encoded&type=artist&page=0")
@@ -312,11 +492,9 @@ class MetadataEnricher(private val db: StatsDatabaseHelper) {
             val first = results.optJSONObject(0) ?: return null
             val firstName = first.optString("name", "")
             val total = artistsObj.optInt("total", results.length())
-            if (total <= 5 || artistsMatch(firstName, artistQuery, stripFeatAndBrackets(artistQuery), null)) {
+            if (total <= 3 || artistSimilarity(firstName, listOf(artistQuery)) >= 0.72f) {
                 parseYandexArtistObject(first)
-            } else {
-                null
-            }
+            } else null
         } catch (_: Throwable) {
             null
         }
@@ -327,42 +505,29 @@ class MetadataEnricher(private val db: StatsDatabaseHelper) {
         val coverUri = obj.optJSONObject("cover")?.optString("uri")?.takeIf { it.isNotBlank() }
             ?: obj.optString("ogImage", "").takeIf { it.isNotBlank() }
         val photoUrl = coverUri?.let(::formatYandexUri)
+        val genres = mutableListOf<String>()
         val genresArr = obj.optJSONArray("genres")
-        var genre: String? = null
         if (genresArr != null) {
             for (i in 0 until genresArr.length()) {
-                val g = GenreMapper.normalizeApiGenre(genresArr.optString(i, ""))
-                if (g != null) {
-                    genre = g
-                    break
-                }
+                val g = genresArr.optString(i, "").trim()
+                if (g.isNotBlank()) genres.add(g)
             }
         }
-        return YandexArtistMatch(catalogName = name, photoUrl = photoUrl, genre = genre)
+        return YandexArtistMatch(catalogName = name, photoUrl = photoUrl, genres = genres)
     }
 
-    private fun searchYandexTrack(
+    private fun searchYandexTracks(
+        queries: List<String>,
         cleanArtist: String,
         strippedArtist: String,
         catalogArtistName: String?,
         cleanTitle: String,
         strippedTitle: String,
+        wantMods: ModifierFlags,
         isUnknownArtist: Boolean
-    ): YandexTrackMatch? {
-        val queries = linkedSetOf<String>()
-        if (isUnknownArtist) {
-            queries.add(cleanTitle)
-            if (strippedTitle.isNotBlank()) queries.add(strippedTitle)
-        } else {
-            if (!catalogArtistName.isNullOrBlank()) {
-                queries.add("$catalogArtistName $cleanTitle")
-            }
-            queries.add("$cleanArtist $cleanTitle")
-            if (strippedTitle.isNotBlank()) {
-                queries.add("${catalogArtistName ?: strippedArtist} $strippedTitle")
-            }
-        }
-
+    ): List<CandidateMatch> {
+        val matches = mutableListOf<CandidateMatch>()
+        val targets = artistTargets(cleanArtist, strippedArtist, catalogArtistName)
         for (q in queries) {
             try {
                 val encoded = URLEncoder.encode(q.trim(), "UTF-8")
@@ -370,100 +535,508 @@ class MetadataEnricher(private val db: StatsDatabaseHelper) {
                 val tracks = json?.optJSONObject("result")
                     ?.optJSONObject("tracks")
                     ?.optJSONArray("results") ?: continue
-                val limit = minOf(tracks.length(), 8)
+                val limit = min(tracks.length(), 8)
                 for (i in 0 until limit) {
                     val item = tracks.optJSONObject(i) ?: continue
-                    val candTitle = item.optString("title", "")
+                    val candTitle = item.optString("title", "").trim()
+                    val candVersion = item.optString("version", "").trim()
+                    val fullCandTitle = if (candVersion.isNotBlank() && !candTitle.contains(candVersion, true)) {
+                        "$candTitle ($candVersion)"
+                    } else candTitle
                     val artistsArr = item.optJSONArray("artists")
-                    val firstArtistObj = artistsArr?.optJSONObject(0)
-                    val firstArtistName = firstArtistObj?.optString("name", "").orEmpty()
-
-                    val isMatch = if (isUnknownArtist) {
-                        matchesUnknownTitle(cleanTitle, firstArtistName, candTitle)
-                    } else {
-                        titlesMatch(cleanTitle, candTitle) &&
-                            yandexArtistsMatch(artistsArr, cleanArtist, strippedArtist, catalogArtistName)
+                    val allArtistNames = mutableListOf<String>()
+                    if (artistsArr != null) {
+                        for (a in 0 until artistsArr.length()) {
+                            artistsArr.optJSONObject(a)?.optString("name", "")?.takeIf { it.isNotBlank() }?.let {
+                                allArtistNames.add(it)
+                            }
+                        }
                     }
-                    if (!isMatch) continue
-
+                    val firstArtistObj = artistsArr?.optJSONObject(0)
+                    val firstArtistName = allArtistNames.firstOrNull().orEmpty()
                     val albums = item.optJSONArray("albums")
                     val firstAlbum = albums?.optJSONObject(0)
+                    val albumTitle = firstAlbum?.optString("title", "")?.takeIf { it.isNotBlank() }
+
+                    val score = scoreCandidate(
+                        rawTitle = cleanTitle,
+                        strippedTitle = strippedTitle,
+                        artistTargets = targets,
+                        candTitle = fullCandTitle,
+                        candArtists = allArtistNames,
+                        candAlbum = albumTitle,
+                        wantMods = wantMods,
+                        isUnknownArtist = isUnknownArtist
+                    ) ?: continue
+
                     val rawCoverUri = item.optString("coverUri", "").takeIf { it.isNotBlank() }
                         ?: firstAlbum?.optString("coverUri", "")?.takeIf { it.isNotBlank() }
-                    val coverUrl = rawCoverUri?.let(::formatYandexUri)
-
                     val artistCoverObj = firstArtistObj?.optJSONObject("cover")
                     val rawArtistUri = if (artistCoverObj?.optString("type") == "from-artist-photos") {
                         artistCoverObj.optString("uri", "").takeIf { it.isNotBlank() }
                     } else null
-                    val artistPhotoUrl = rawArtistUri?.let(::formatYandexUri)
+                    val year = firstAlbum?.optInt("year", 0)?.takeIf { it in 1950..currentYear }
+                        ?: firstAlbum?.optString("releaseDate", "")?.take(4)?.toIntOrNull()?.takeIf { it in 1950..currentYear }
+                    val genres = listOfNotNull(firstAlbum?.optString("genre", "")?.takeIf { it.isNotBlank() })
 
-                    val year = firstAlbum?.optInt("year", 0)?.takeIf { it in 1900..2035 }
-                        ?: firstAlbum?.optString("releaseDate", "")?.take(4)?.toIntOrNull()?.takeIf { it in 1900..2035 }
-                    val genre = GenreMapper.normalizeApiGenre(firstAlbum?.optString("genre", ""))
-
-                    return YandexTrackMatch(
-                        coverUrl = coverUrl,
-                        artistPhotoUrl = artistPhotoUrl,
-                        artistName = firstArtistName.takeIf { it.isNotBlank() },
-                        trackTitle = candTitle.takeIf { it.isNotBlank() },
-                        releaseYear = year,
-                        genre = genre
+                    matches.add(
+                        CandidateMatch(
+                            source = "yandex",
+                            artist = firstArtistName,
+                            title = candTitle.ifBlank { fullCandTitle },
+                            albumTitle = albumTitle,
+                            coverUrl = rawCoverUri?.let(::formatYandexUri),
+                            artistImageUrl = rawArtistUri?.let(::formatYandexUri),
+                            releaseYear = year,
+                            genres = genres,
+                            score = score,
+                            isCompilation = isCompilationOrReissue(albumTitle)
+                        )
                     )
                 }
             } catch (_: Throwable) {
-                // Continue to fallback query or provider
             }
         }
-        return null
+        return matches
     }
 
-    private fun yandexArtistsMatch(
-        artistsArr: JSONArray?,
+    private fun searchMusicBrainz(
         cleanArtist: String,
         strippedArtist: String,
-        catalogArtistName: String?
-    ): Boolean {
-        if (artistsArr == null || artistsArr.length() == 0) return false
-        for (i in 0 until artistsArr.length()) {
-            val name = artistsArr.optJSONObject(i)?.optString("name", "").orEmpty()
-            if (artistsMatch(name, cleanArtist, strippedArtist, catalogArtistName)) return true
+        catalogArtistName: String?,
+        cleanTitle: String,
+        strippedTitle: String,
+        wantMods: ModifierFlags,
+        isUnknownArtist: Boolean
+    ): List<CandidateMatch> {
+        val matches = mutableListOf<CandidateMatch>()
+        val targets = artistTargets(cleanArtist, strippedArtist, catalogArtistName)
+        val qTitle = escapeMbQuery(strippedTitle.ifBlank { cleanTitle })
+        val qArtist = escapeMbQuery((catalogArtistName ?: strippedArtist).ifBlank { cleanArtist })
+        val query = if (isUnknownArtist || qArtist.isBlank()) {
+            "recording:\"$qTitle\""
+        } else {
+            "recording:\"$qTitle\" AND artist:\"$qArtist\""
         }
-        return false
+        try {
+            val encoded = URLEncoder.encode(query, "UTF-8")
+            val json = fetchJson(
+                "https://musicbrainz.org/ws/2/recording?query=$encoded&fmt=json&limit=8",
+                timeoutMs = 5500,
+                userAgent = "TGWaveStats/1.1 (https://github.com/good-mood08/tg-wave-stats)"
+            ) ?: return emptyList()
+            val recordings = json.optJSONArray("recordings") ?: return emptyList()
+            val limit = min(recordings.length(), 8)
+            for (i in 0 until limit) {
+                val rec = recordings.optJSONObject(i) ?: continue
+                val candTitle = rec.optString("title", "").trim()
+                val creditArr = rec.optJSONArray("artist-credit")
+                val candArtists = mutableListOf<String>()
+                if (creditArr != null) {
+                    for (a in 0 until creditArr.length()) {
+                        creditArr.optJSONObject(a)?.optString("name", "")?.takeIf { it.isNotBlank() }?.let {
+                            candArtists.add(it)
+                        }
+                    }
+                }
+                val firstArtist = candArtists.firstOrNull().orEmpty()
+
+                val releases = rec.optJSONArray("releases")
+                var bestAlbumTitle: String? = null
+                var earliestReleaseYear: Int? = null
+                var anyNonComp = false
+                if (releases != null) {
+                    for (r in 0 until releases.length()) {
+                        val rel = releases.optJSONObject(r) ?: continue
+                        val relTitle = rel.optString("title", "").takeIf { it.isNotBlank() }
+                        val relYear = rel.optString("date", "").take(4).toIntOrNull()?.takeIf { it in 1950..currentYear }
+                        val rg = rel.optJSONObject("release-group")
+                        val primaryType = rg?.optString("primary-type", "")?.lowercase(Locale.ROOT).orEmpty()
+                        val secTypes = rg?.optJSONArray("secondary-types")
+                        val hasCompSecondary = secTypes != null && (0 until secTypes.length()).any { idx ->
+                            val t = secTypes.optString(idx, "").lowercase(Locale.ROOT)
+                            t == "compilation" || t == "live" || t == "remix" || t == "dj-mix"
+                        }
+                        val isComp = hasCompSecondary || isCompilationOrReissue(relTitle)
+                        if (!isComp) anyNonComp = true
+                        if (relTitle != null && bestAlbumTitle == null && !isComp) {
+                            bestAlbumTitle = relTitle
+                        }
+                        if (relYear != null && !isComp) {
+                            if (earliestReleaseYear == null || relYear < earliestReleaseYear) {
+                                earliestReleaseYear = relYear
+                            }
+                        } else if (primaryType == "album" || primaryType == "single" || primaryType == "ep") {
+                            if (!isComp && relYear != null && (earliestReleaseYear == null || relYear < earliestReleaseYear)) {
+                                earliestReleaseYear = relYear
+                            }
+                        }
+                    }
+                }
+
+                val firstReleaseYear = rec.optString("first-release-date", "")
+                    .take(4).toIntOrNull()?.takeIf { it in 1950..currentYear }
+                val finalYear = when {
+                    firstReleaseYear != null && earliestReleaseYear != null -> min(firstReleaseYear, earliestReleaseYear)
+                    firstReleaseYear != null -> firstReleaseYear
+                    else -> earliestReleaseYear
+                }
+
+                val score = scoreCandidate(
+                    rawTitle = cleanTitle,
+                    strippedTitle = strippedTitle,
+                    artistTargets = targets,
+                    candTitle = candTitle,
+                    candArtists = candArtists,
+                    candAlbum = bestAlbumTitle,
+                    wantMods = wantMods,
+                    isUnknownArtist = isUnknownArtist
+                ) ?: continue
+
+                val tags = rec.optJSONArray("tags")
+                val genres = mutableListOf<String>()
+                if (tags != null) {
+                    for (t in 0 until min(tags.length(), 6)) {
+                        tags.optJSONObject(t)?.optString("name", "")?.takeIf { it.isNotBlank() }?.let {
+                            genres.add(it)
+                        }
+                    }
+                }
+
+                matches.add(
+                    CandidateMatch(
+                        source = "musicbrainz",
+                        artist = firstArtist,
+                        title = candTitle,
+                        albumTitle = bestAlbumTitle,
+                        coverUrl = null,
+                        artistImageUrl = null,
+                        releaseYear = finalYear,
+                        genres = genres,
+                        score = score,
+                        isCompilation = !anyNonComp && isCompilationOrReissue(bestAlbumTitle),
+                        isOriginalMbDate = firstReleaseYear != null
+                    )
+                )
+            }
+        } catch (_: Throwable) {
+        }
+        return matches
     }
 
-    private fun artistsMatch(
-        candidate: String,
+    private fun searchDeezerTracks(
+        queries: List<String>,
+        cleanArtist: String,
+        strippedArtist: String,
+        catalogArtistName: String?,
+        cleanTitle: String,
+        strippedTitle: String,
+        wantMods: ModifierFlags,
+        isUnknownArtist: Boolean
+    ): List<CandidateMatch> {
+        val matches = mutableListOf<CandidateMatch>()
+        val targets = artistTargets(cleanArtist, strippedArtist, catalogArtistName)
+        for (q in queries) {
+            try {
+                val encoded = URLEncoder.encode(q.trim(), "UTF-8")
+                val json = fetchJson("https://api.deezer.com/search?q=$encoded&limit=8")
+                val data = json?.optJSONArray("data") ?: continue
+                val limit = min(data.length(), 8)
+                for (i in 0 until limit) {
+                    val item = data.optJSONObject(i) ?: continue
+                    val artistObj = item.optJSONObject("artist")
+                    val albumObj = item.optJSONObject("album")
+                    val candArtist = artistObj?.optString("name", "").orEmpty()
+                    val candTitle = item.optString("title", "").trim()
+                    val albumTitle = albumObj?.optString("title", "")?.takeIf { it.isNotBlank() }
+
+                    val score = scoreCandidate(
+                        rawTitle = cleanTitle,
+                        strippedTitle = strippedTitle,
+                        artistTargets = targets,
+                        candTitle = candTitle,
+                        candArtists = listOf(candArtist),
+                        candAlbum = albumTitle,
+                        wantMods = wantMods,
+                        isUnknownArtist = isUnknownArtist
+                    ) ?: continue
+
+                    val artistImg = artistObj?.optString("picture_xl")?.takeIf { it.isNotBlank() }
+                        ?: artistObj?.optString("picture_big")?.takeIf { it.isNotBlank() }
+                        ?: artistObj?.optString("picture_medium")?.takeIf { it.isNotBlank() }
+                    val cover = albumObj?.optString("cover_xl")?.takeIf { it.isNotBlank() }
+                        ?: albumObj?.optString("cover_big")?.takeIf { it.isNotBlank() }
+                        ?: albumObj?.optString("cover_medium")?.takeIf { it.isNotBlank() }
+
+                    matches.add(
+                        CandidateMatch(
+                            source = "deezer",
+                            artist = candArtist,
+                            title = candTitle,
+                            albumTitle = albumTitle,
+                            coverUrl = cover,
+                            artistImageUrl = artistImg,
+                            releaseYear = null,
+                            genres = emptyList(),
+                            deezerTrackId = item.optLong("id", 0L).takeIf { it > 0L },
+                            score = score,
+                            isCompilation = isCompilationOrReissue(albumTitle)
+                        )
+                    )
+                }
+            } catch (_: Throwable) {
+            }
+        }
+        return matches
+    }
+
+    private fun searchItunesTracks(
+        queries: List<String>,
+        country: String,
+        cleanArtist: String,
+        strippedArtist: String,
+        catalogArtistName: String?,
+        cleanTitle: String,
+        strippedTitle: String,
+        wantMods: ModifierFlags,
+        isUnknownArtist: Boolean
+    ): List<CandidateMatch> {
+        val matches = mutableListOf<CandidateMatch>()
+        val targets = artistTargets(cleanArtist, strippedArtist, catalogArtistName)
+        for (q in queries) {
+            try {
+                val encoded = URLEncoder.encode(q.trim(), "UTF-8")
+                val json = fetchJson("https://itunes.apple.com/search?term=$encoded&entity=song&country=$country&limit=8")
+                val results = json?.optJSONArray("results") ?: continue
+                val limit = min(results.length(), 8)
+                for (i in 0 until limit) {
+                    val obj = results.optJSONObject(i) ?: continue
+                    val candArtist = obj.optString("artistName", "").trim()
+                    val candTitle = obj.optString("trackName", "").trim()
+                    val albumTitle = obj.optString("collectionName", "").takeIf { it.isNotBlank() }
+
+                    val score = scoreCandidate(
+                        rawTitle = cleanTitle,
+                        strippedTitle = strippedTitle,
+                        artistTargets = targets,
+                        candTitle = candTitle,
+                        candArtists = listOf(candArtist),
+                        candAlbum = albumTitle,
+                        wantMods = wantMods,
+                        isUnknownArtist = isUnknownArtist
+                    ) ?: continue
+
+                    val art100 = obj.optString("artworkUrl100", "")
+                    val cover = if (art100.isNotBlank()) art100.replace("100x100bb", "600x600bb") else null
+                    val year = obj.optString("releaseDate", "").take(4).toIntOrNull()?.takeIf { it in 1950..currentYear }
+                    val genre = obj.optString("primaryGenreName", "").takeIf { it.isNotBlank() }
+
+                    matches.add(
+                        CandidateMatch(
+                            source = "itunes_$country",
+                            artist = candArtist,
+                            title = candTitle,
+                            albumTitle = albumTitle,
+                            coverUrl = cover,
+                            artistImageUrl = null,
+                            releaseYear = year,
+                            genres = listOfNotNull(genre),
+                            score = score,
+                            isCompilation = isCompilationOrReissue(albumTitle)
+                        )
+                    )
+                }
+            } catch (_: Throwable) {
+            }
+        }
+        return matches
+    }
+
+    private fun fetchDeezerArtistPhoto(
+        queryName: String,
         cleanArtist: String,
         strippedArtist: String,
         catalogArtistName: String?
-    ): Boolean {
-        val normCand = normalizeWords(candidate)
-        if (normCand.isBlank()) return false
-        val targets = listOfNotNull(
+    ): String? {
+        return try {
+            val targets = artistTargets(cleanArtist, strippedArtist, catalogArtistName)
+            val artQuery = URLEncoder.encode(queryName, "UTF-8")
+            val artJson = fetchJson("https://api.deezer.com/search/artist?q=$artQuery&limit=5", timeoutMs = 4000)
+            val data = artJson?.optJSONArray("data") ?: return null
+            for (i in 0 until data.length()) {
+                val obj = data.optJSONObject(i) ?: continue
+                if (artistSimilarity(obj.optString("name", ""), targets) >= 0.72f) {
+                    return obj.optString("picture_xl").takeIf { it.isNotBlank() }
+                        ?: obj.optString("picture_big").takeIf { it.isNotBlank() }
+                }
+            }
+            null
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    private fun scoreCandidate(
+        rawTitle: String,
+        strippedTitle: String,
+        artistTargets: List<String>,
+        candTitle: String,
+        candArtists: List<String>,
+        candAlbum: String?,
+        wantMods: ModifierFlags,
+        isUnknownArtist: Boolean
+    ): Float? {
+        if (candTitle.isBlank() || candArtists.isEmpty()) return null
+
+        val candMeta = "$candTitle ${candArtists.joinToString(" ")} ${candAlbum.orEmpty()}".lowercase(Locale.ROOT)
+        val candMods = detectModifiers(candTitle)
+
+        // Hard reject covers, karaoke, tribute, lullaby, ringtone, 8-bit unless explicitly requested
+        if (!wantMods.cover && isCoverOrJunk(candMeta)) return null
+        if (!wantMods.instrumental && (candMods.instrumental || "instrumental" in candMeta || "инструментал" in candMeta || "minus" in candTitle.lowercase(Locale.ROOT))) {
+            return null
+        }
+
+        val titleScore = max(
+            titleSimilarity(strippedTitle, candTitle),
+            titleSimilarity(rawTitle, candTitle)
+        )
+
+        val artistScore = if (isUnknownArtist) {
+            val haystack = normalizeWords(rawTitle)
+            candArtists.maxOf { cand ->
+                val normC = normalizeWords(cand)
+                if (normC.length >= 3 && normC in haystack) 0.90f else 0f
+            }
+        } else {
+            candArtists.maxOf { cand -> artistSimilarity(cand, artistTargets) }
+        }
+
+        if (titleScore < 0.58f) return null
+        if (!isUnknownArtist && artistScore < 0.55f) return null
+        if (isUnknownArtist && artistScore < 0.85f) return null
+
+        var total = if (isUnknownArtist) titleScore else (titleScore * 0.58f + artistScore * 0.42f)
+
+        // Modifier mismatch penalties (avoid remix/slowed/live when user listened to studio original)
+        if (!wantMods.remix && candMods.remix) total -= 0.24f
+        if (!wantMods.slowed && candMods.slowed) total -= 0.28f
+        if (!wantMods.spedUp && candMods.spedUp) total -= 0.28f
+        if (!wantMods.live && candMods.live) total -= 0.20f
+        if (!wantMods.acoustic && candMods.acoustic) total -= 0.16f
+
+        // Slight boost when requested modifier matches
+        if (wantMods.remix && candMods.remix) total += 0.06f
+        if (wantMods.slowed && candMods.slowed) total += 0.06f
+        if (wantMods.spedUp && candMods.spedUp) total += 0.06f
+        if (wantMods.live && candMods.live) total += 0.05f
+
+        // Slight penalty for compilation albums so studio releases win ties
+        if (isCompilationOrReissue(candAlbum)) total -= 0.07f
+
+        return total.coerceIn(0f, 1.0f)
+    }
+
+    private fun artistTargets(
+        cleanArtist: String,
+        strippedArtist: String,
+        catalogArtistName: String?
+    ): List<String> {
+        val raw = listOfNotNull(
             cleanArtist.takeIf { it.isNotBlank() },
             strippedArtist.takeIf { it.isNotBlank() },
             catalogArtistName?.takeIf { it.isNotBlank() }
-        ).map { normalizeWords(it) }.filter { it.isNotBlank() }
-        return targets.any { normT ->
-            normCand == normT ||
-                (minOf(normCand.length, normT.length) >= 3 && (normCand.contains(normT) || normT.contains(normCand)))
+        )
+        val expanded = linkedSetOf<String>()
+        raw.forEach { r ->
+            expanded.add(r)
+            if (isMostlyLatin(r)) expanded.add(transliterateLatinToCyrillic(r))
+            if (hasCyrillic(r)) expanded.add(transliterateCyrillicToLatin(r))
         }
+        return expanded.toList()
     }
 
-    private fun titlesMatch(cleanTitle: String, candidateTrack: String): Boolean {
-        val normClean = normalizeWords(cleanTitle)
-        val normCand = normalizeWords(candidateTrack)
-        if (normClean.isBlank() || normCand.isBlank()) return false
-        if (normClean in normCand || normCand in normClean) return true
-        val cleanTokens = normClean.split(' ').filter { it.isNotBlank() }
-        val candTokens = normCand.split(' ').filter { it.isNotBlank() }.toSet()
-        val strongClean = cleanTokens.filter { it.length >= 3 }
-        return if (strongClean.isNotEmpty()) {
-            strongClean.any { it in candTokens }
-        } else {
-            cleanTokens.any { it in candTokens }
+    private fun artistSimilarity(candidate: String, targets: List<String>): Float {
+        val normCand = normalizeWords(candidate)
+        if (normCand.isBlank()) return 0f
+        var best = 0f
+        for (target in targets) {
+            val normT = normalizeWords(target)
+            if (normT.isBlank()) continue
+            val s = when {
+                normCand == normT -> 1.0f
+                min(normCand.length, normT.length) >= 3 && (normCand.contains(normT) || normT.contains(normCand)) -> {
+                    val ratio = min(normCand.length, normT.length).toFloat() / max(normCand.length, normT.length).toFloat()
+                    (0.76f + 0.22f * ratio).coerceAtMost(0.96f)
+                }
+                else -> tokenDice(normCand, normT)
+            }
+            if (s > best) best = s
         }
+        return best
+    }
+
+    private fun titleSimilarity(rawTitle: String, candTitle: String): Float {
+        val a = normalizeWords(rawTitle)
+        val b = normalizeWords(candTitle)
+        if (a.isBlank() || b.isBlank()) return 0f
+        if (a == b) return 1.0f
+        val dice = tokenDice(a, b)
+        val contained = if (min(a.length, b.length) >= 4 && (a.contains(b) || b.contains(a))) {
+            val ratio = min(a.length, b.length).toFloat() / max(a.length, b.length).toFloat()
+            0.70f + 0.28f * ratio
+        } else 0f
+        val translitBonus = if (isMostlyLatin(a) && hasCyrillic(b)) {
+            tokenDice(transliterateLatinToCyrillic(a), b)
+        } else if (hasCyrillic(a) && isMostlyLatin(b)) {
+            tokenDice(transliterateCyrillicToLatin(a), b)
+        } else 0f
+        return maxOf(dice, contained, translitBonus)
+    }
+
+    private fun tokenDice(a: String, b: String): Float {
+        val ta = a.split(' ').filter { it.isNotBlank() }.toSet()
+        val tb = b.split(' ').filter { it.isNotBlank() }.toSet()
+        if (ta.isEmpty() || tb.isEmpty()) return 0f
+        val inter = ta.count { it in tb }
+        if (inter == 0) return 0f
+        return (2f * inter) / (ta.size + tb.size).toFloat()
+    }
+
+    private fun detectModifiers(text: String): ModifierFlags {
+        val lower = text.lowercase(Locale.ROOT)
+        return ModifierFlags(
+            remix = Regex("\\b(remix|rework|flip|edit|vip|mashup|bootleg|ремикс)\\b").containsMatchIn(lower),
+            slowed = Regex("\\b(slowed|slow|reverb|замедл)\\b").containsMatchIn(lower),
+            spedUp = Regex("\\b(sped\\s*up|speed\\s*up|nightcore|ускорен)\\b").containsMatchIn(lower),
+            live = Regex("\\b(live|concert|лайв|концерт|unplugged)\\b").containsMatchIn(lower),
+            acoustic = Regex("\\b(acoustic|акустик|акустич)\\b").containsMatchIn(lower),
+            cover = Regex("\\b(cover|кавер|tribute|трибьют)\\b").containsMatchIn(lower),
+            instrumental = Regex("\\b(instrumental|karaoke|караоке|инструментал|минус|backing track)\\b").containsMatchIn(lower)
+        )
+    }
+
+    private fun isCoverOrJunk(lowerText: String): Boolean {
+        val markers = listOf(
+            "tribute", "karaoke", "кавер", "cover version", "(cover", "[cover",
+            "in the style of", "made famous by", "originally performed",
+            "lullaby", "8-bit", "8 bit", "ringtone", "piano version", "music box",
+            "трибьют", "караоке"
+        )
+        return markers.any { it in lowerText }
+    }
+
+    private fun isCompilationOrReissue(albumTitle: String?): Boolean {
+        if (albumTitle.isNullOrBlank()) return false
+        val l = albumTitle.lowercase(Locale.ROOT)
+        val markers = listOf(
+            "greatest hits", "the best", "best of", "лучшее", "лучшие", "хиты",
+            "сборник", "коллекция", "anthology", "compilation", "essential",
+            "top hits", "ballads", "remaster", "remastered", "deluxe",
+            "anniversary", "expanded edition", "collector", "complete",
+            "золотая коллекция", "легенды", "дискография", "gold collection"
+        )
+        return markers.any { it in l }
     }
 
     private fun normalizeWords(input: String): String {
@@ -475,51 +1048,82 @@ class MetadataEnricher(private val db: StatsDatabaseHelper) {
             .trim()
     }
 
+    private fun stripNoise(text: String): String {
+        return text
+            .replace(Regex("\\([^)]*\\)|\\[[^\\]]*\\]"), " ")
+            .replace(Regex("(?i)\\b(feat\\.?|ft\\.?|prod\\.?|official|audio|video|lyrics?|hd|hq).*"), "")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+    }
+
     private fun formatYandexUri(uri: String): String {
         val withHttps = if (uri.startsWith("http", ignoreCase = true)) uri else "https://$uri"
         return withHttps.replace("%%", "600x600")
     }
 
-    private fun queryItunes(rawQuery: String): JSONArray? {
-        val query = URLEncoder.encode(rawQuery, "UTF-8")
-        val json = fetchJson("https://itunes.apple.com/search?term=$query&entity=song&country=RU&limit=5")
-        return json?.optJSONArray("results")
+    private fun escapeMbQuery(q: String): String {
+        return q.replace("\"", "").replace("\\", "").trim()
     }
 
-    private fun queryDeezer(rawQuery: String): JSONArray? {
-        val query = URLEncoder.encode(rawQuery, "UTF-8")
-        val json = fetchJson("https://api.deezer.com/search?q=$query&limit=5")
-        return json?.optJSONArray("data")
+    private fun hasCyrillic(text: String): Boolean = text.any { it in 'А'..'я' || it == 'ё' || it == 'Ё' }
+
+    private fun isMostlyLatin(text: String): Boolean {
+        val letters = text.filter { it.isLetter() }
+        if (letters.isEmpty()) return false
+        return letters.count { it in 'a'..'z' || it in 'A'..'Z' } > letters.length * 0.7
     }
 
-    private fun stripFeatAndBrackets(text: String): String {
-        return text
-            .replace(Regex("\\([^)]*\\)|\\[[^\\]]*\\]"), " ")
-            .replace(Regex("(?i)\\b(feat\\.?|ft\\.?|prod\\.?).*"), "")
-            .replace(Regex("\\s+"), " ")
-            .trim()
+    private fun transliterateLatinToCyrillic(input: String): String {
+        var s = input.lowercase(Locale.ROOT)
+        val pairs = listOf(
+            "shch" to "щ", "sch" to "щ", "yo" to "ё", "zh" to "ж", "kh" to "х",
+            "ts" to "ц", "ch" to "ч", "sh" to "ш", "yu" to "ю", "ya" to "я",
+            "ye" to "е", "iy" to "ий", "yi" to "ый"
+        )
+        for ((lat, cyr) in pairs) s = s.replace(lat, cyr)
+        val map = mapOf(
+            'a' to 'а', 'b' to 'б', 'v' to 'в', 'g' to 'г', 'd' to 'д', 'e' to 'е',
+            'z' to 'з', 'i' to 'и', 'j' to 'й', 'k' to 'к', 'l' to 'л', 'm' to 'м',
+            'n' to 'н', 'o' to 'о', 'p' to 'п', 'r' to 'р', 's' to 'с', 't' to 'т',
+            'u' to 'у', 'f' to 'ф', 'h' to 'х', 'c' to 'ц', 'y' to 'ы', 'w' to 'в'
+        )
+        return buildString(s.length) {
+            for (ch in s) append(map[ch] ?: ch)
+        }
     }
 
-    private fun matchesUnknownTitle(
-        cleanTitle: String,
-        candidateArtist: String,
-        candidateTrack: String
-    ): Boolean {
-        val haystack = normalizeWords(cleanTitle)
-        val artistTokens = normalizeWords(candidateArtist).split(' ').filter { it.length >= 3 }
-        val trackTokens = normalizeWords(candidateTrack).split(' ').filter { it.length >= 3 }
-        val artistHit = artistTokens.any { it in haystack }
-        val trackHit = trackTokens.any { it in haystack }
-        return artistHit && (trackHit || trackTokens.isEmpty())
+    private fun transliterateCyrillicToLatin(input: String): String {
+        val map = mapOf(
+            'а' to "a", 'б' to "b", 'в' to "v", 'г' to "g", 'д' to "d", 'е' to "e", 'ё' to "yo",
+            'ж' to "zh", 'з' to "z", 'и' to "i", 'й' to "y", 'к' to "k", 'л' to "l", 'м' to "m",
+            'н' to "n", 'о' to "o", 'п' to "p", 'р' to "r", 'с' to "s", 'т' to "t", 'у' to "u",
+            'ф' to "f", 'х' to "kh", 'ц' to "ts", 'ч' to "ch", 'ш' to "sh", 'щ' to "shch",
+            'ъ' to "", 'ы' to "y", 'ь' to "", 'э' to "e", 'ю' to "yu", 'я' to "ya"
+        )
+        val lower = input.lowercase(Locale.ROOT)
+        return buildString(lower.length * 2) {
+            for (ch in lower) append(map[ch] ?: ch.toString())
+        }
     }
 
-    private fun fetchJson(urlString: String, timeoutMs: Int = 5000): JSONObject? {
+    private fun isNetworkAvailable(ctx: Context): Boolean {
+        val cm = ctx.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return true
+        val net = cm.activeNetwork ?: return false
+        val caps = cm.getNetworkCapabilities(net) ?: return false
+        return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+    }
+
+    private fun fetchJson(
+        urlString: String,
+        timeoutMs: Int = 5000,
+        userAgent: String = "TGWaveStats/1.1"
+    ): JSONObject? {
         val conn = (URL(urlString).openConnection() as? HttpURLConnection) ?: return null
         return try {
             conn.connectTimeout = timeoutMs
             conn.readTimeout = timeoutMs
             conn.requestMethod = "GET"
-            conn.setRequestProperty("User-Agent", "TGWaveAndroid/1.0")
+            conn.setRequestProperty("User-Agent", userAgent)
             if (conn.responseCode !in 200..299) return null
             val text = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
             if (text.isBlank()) null else JSONObject(text)

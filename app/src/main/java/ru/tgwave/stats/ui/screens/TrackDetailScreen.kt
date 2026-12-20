@@ -1,7 +1,11 @@
 package ru.tgwave.stats.ui.screens
 
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -17,23 +21,32 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -47,17 +60,18 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import ru.tgwave.stats.data.AiResolvedTrack
+import ru.tgwave.stats.data.LyricsSearchHit
 import ru.tgwave.stats.domain.GenreMapper
 import ru.tgwave.stats.domain.LiveNowPlaying
 import ru.tgwave.stats.domain.TrackDetailReport
 import ru.tgwave.stats.domain.TrackPlayEntry
 import ru.tgwave.stats.ui.audio.BeatFrame
-import ru.tgwave.stats.ui.audio.rememberLiveBeatFrame
 import ru.tgwave.stats.ui.components.AppIcons
 import ru.tgwave.stats.ui.components.ArtworkImage
 import ru.tgwave.stats.ui.components.CassetteDeckView
@@ -75,46 +89,40 @@ import java.time.format.DateTimeFormatter
 fun TrackDetailScreen(
     detail: TrackDetailReport,
     periodLabel: String,
+    followLive: Boolean,
     liveNowPlaying: LiveNowPlaying?,
     liveBeat: BeatFrame,
     hasAudioPermission: Boolean,
+    aiEnabled: Boolean,
     onRequestAudioPermission: () -> Unit,
+    onOpenLyrics: (artist: String, title: String, coverUrl: String?, durationMs: Long, followLive: Boolean) -> Unit,
+    onSearchByLyrics: suspend (String) -> List<LyricsSearchHit>,
+    onIdentifyWithAi: suspend (String, String, String?) -> AiResolvedTrack?,
+    onSaveManualEdit: (oldPrimary: String, oldTitle: String, newArtist: String, newTitle: String, newGenre: String, newYear: Int?) -> Unit,
     onBack: () -> Unit,
     onOpenArtist: (String) -> Unit,
     onOpenGenre: (String) -> Unit
 ) {
     val coroutineScope = rememberCoroutineScope()
     var showCassette by remember { mutableStateOf(true) }
+    var showEditDialog by remember { mutableStateOf(false) }
 
     val isThisTrackLive = liveNowPlaying != null &&
         liveNowPlaying.title.equals(detail.title, ignoreCase = true) &&
         (liveNowPlaying.artist.equals(detail.artistName, ignoreCase = true) ||
             liveNowPlaying.artist.contains(detail.primaryArtist, ignoreCase = true))
 
-    val defaultDurMs = remember(liveNowPlaying?.durationMs, detail.recentPlays) {
-        liveNowPlaying?.durationMs?.takeIf { it > 0L }
-            ?: detail.recentPlays.firstOrNull { it.durationMs > 0L }?.durationMs
-            ?: 195_000L
+    val effectivePlaying = isThisTrackLive && liveNowPlaying?.isPlaying == true
+    val effectivePosMs = if (isThisTrackLive) (liveNowPlaying?.positionMs ?: 0L) else 0L
+    val effectiveDurMs = if (isThisTrackLive) {
+        liveNowPlaying?.durationMs ?: 0L
+    } else {
+        detail.recentPlays.firstOrNull { it.durationMs > 0L }?.durationMs ?: 0L
     }
-
-    var previewSpinning by remember { mutableStateOf(true) }
-    var previewPosMs by remember(detail.title, detail.artistName) { mutableLongStateOf(42_000L) }
-
-    LaunchedEffect(isThisTrackLive, previewSpinning) {
-        if (isThisTrackLive || !previewSpinning) return@LaunchedEffect
-        while (true) {
-            delay(250L)
-            previewPosMs = (previewPosMs + 250L) % defaultDurMs.coerceAtLeast(30_000L)
-        }
-    }
-
-    val effectivePlaying = if (isThisTrackLive) liveNowPlaying?.isPlaying == true else previewSpinning
-    val effectivePosMs = if (isThisTrackLive) (liveNowPlaying?.positionMs ?: 0L) else previewPosMs
-    val effectiveDurMs = if (isThisTrackLive) (liveNowPlaying?.durationMs ?: 0L) else defaultDurMs
-    val effectiveProgress = if (effectiveDurMs > 0L) {
+    val effectiveProgress = if (isThisTrackLive && effectiveDurMs > 0L) {
         (effectivePosMs.toFloat() / effectiveDurMs.toFloat()).coerceIn(0f, 1f)
     } else {
-        0.35f
+        0f
     }
 
     val effectiveCover = if (isThisTrackLive) {
@@ -130,15 +138,8 @@ fun TrackDetailScreen(
     val primaryColor by animateColorAsState(rawColors.first, tween(650), label = "trackPrimary")
     val secondaryColor by animateColorAsState(rawColors.second, tween(650), label = "trackSecondary")
 
-    val previewBeat = rememberLiveBeatFrame(
-        isPlaying = !isThisTrackLive && previewSpinning,
-        positionMs = previewPosMs,
-        trackBpm = detail.bpm,
-        hasAudioPermission = false,
-        trackKey = "${detail.artistName}::${detail.title}"
-    )
-    val beat = if (isThisTrackLive) liveBeat else previewBeat
-    val requestAudioPermission = onRequestAudioPermission
+    // FIX: Non-live tracks ALWAYS use BeatFrame.IDLE — never fake a beat on another song!
+    val beat = if (effectivePlaying) liveBeat else BeatFrame.IDLE
 
     LazyColumn(
         modifier = Modifier
@@ -184,7 +185,7 @@ fun TrackDetailScreen(
                         .fillMaxWidth()
                         .statusBarsPadding()
                         .padding(horizontal = 16.dp, vertical = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(16.dp)
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
                     // Header row: Back button + Rank/Live badge + Кассета/Обложка toggle
                     Row(
@@ -255,129 +256,131 @@ fun TrackDetailScreen(
                         }
                     }
 
-                    // Main Cassette Deck OR Large Pulsing Cover
-                    if (showCassette) {
-                        CassetteDeckView(
-                            title = detail.title,
-                            artist = detail.artistName,
-                            metaSubtitle = periodLabel,
-                            coverUrl = effectiveCover,
-                            directBitmap = directBmp,
-                            accentColor = primaryColor,
-                            secondaryColor = secondaryColor,
-                            isPlaying = effectivePlaying,
-                            progress = effectiveProgress,
-                            positionLabel = formatTrackTime(effectivePosMs),
-                            durationLabel = if (effectiveDurMs > 0L) formatTrackTime(effectiveDurMs) else "—:—",
-                            beat = beat,
-                            compact = false,
-                            onBitmapLoaded = { bmp ->
-                                coroutineScope.launch { rawColors = extractVibrantCoverColors(bmp) }
-                            }
-                        )
-                    } else {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(236.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Canvas(modifier = Modifier.size(236.dp)) {
-                                val kick = if (effectivePlaying) beat.kick else 0f
-                                val r = (size.minDimension / 2f) * (0.90f + kick * 0.25f)
-                                drawCircle(
-                                    brush = Brush.radialGradient(
-                                        colors = listOf(
-                                            primaryColor.copy(alpha = if (effectivePlaying) 0.22f + kick * 0.45f else 0.14f),
-                                            Color.Transparent
-                                        ),
-                                        center = center,
-                                        radius = r
-                                    ),
-                                    radius = r
-                                )
-                            }
-                            ArtworkImage(
-                                imageUrl = effectiveCover,
+                    // Smooth transition when track switches automatically in followLive mode
+                    AnimatedContent(
+                        targetState = Pair(detail.artistName, detail.title),
+                        transitionSpec = { fadeIn(tween(300)) togetherWith fadeOut(tween(220)) },
+                        label = "trackDeckTransition"
+                    ) { (_, _) ->
+                        if (showCassette) {
+                            CassetteDeckView(
+                                title = detail.title,
+                                artist = detail.artistName,
+                                metaSubtitle = if (followLive && isThisTrackLive) "Автосмена эфира" else periodLabel,
+                                coverUrl = effectiveCover,
                                 directBitmap = directBmp,
-                                fallbackTitle = detail.artistName,
-                                cornerRadius = 24.dp,
+                                accentColor = primaryColor,
+                                secondaryColor = secondaryColor,
+                                isPlaying = effectivePlaying,
+                                progress = effectiveProgress,
+                                positionLabel = formatTrackTime(effectivePosMs),
+                                durationLabel = if (effectiveDurMs > 0L) formatTrackTime(effectiveDurMs) else "—:—",
+                                beat = beat,
+                                compact = false,
                                 onBitmapLoaded = { bmp ->
                                     coroutineScope.launch { rawColors = extractVibrantCoverColors(bmp) }
-                                },
-                                expandable = true,
-                                expandTitle = detail.title,
-                                expandSubtitle = detail.artistName,
-                                modifier = Modifier
-                                    .size(210.dp)
-                                    .graphicsLayer {
-                                        val s = 1f + if (effectivePlaying) beat.kick * 0.045f else 0f
-                                        scaleX = s
-                                        scaleY = s
-                                    }
-                                    .border(
-                                        width = 1.5.dp,
-                                        color = primaryColor.copy(
-                                            alpha = if (effectivePlaying) 0.22f + beat.kick * 0.30f else 0.22f
-                                        ),
-                                        shape = RoundedCornerShape(24.dp)
-                                    )
+                                }
                             )
+                        } else {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(236.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Canvas(modifier = Modifier.size(236.dp)) {
+                                    val kick = if (effectivePlaying) beat.kick else 0f
+                                    val r = (size.minDimension / 2f) * (0.90f + kick * 0.25f)
+                                    drawCircle(
+                                        brush = Brush.radialGradient(
+                                            colors = listOf(
+                                                primaryColor.copy(alpha = if (effectivePlaying) 0.22f + kick * 0.45f else 0.14f),
+                                                Color.Transparent
+                                            ),
+                                            center = center,
+                                            radius = r
+                                        ),
+                                        radius = r
+                                    )
+                                }
+                                ArtworkImage(
+                                    imageUrl = effectiveCover,
+                                    directBitmap = directBmp,
+                                    fallbackTitle = detail.artistName,
+                                    cornerRadius = 24.dp,
+                                    onBitmapLoaded = { bmp ->
+                                        coroutineScope.launch { rawColors = extractVibrantCoverColors(bmp) }
+                                    },
+                                    expandable = true,
+                                    expandTitle = detail.title,
+                                    expandSubtitle = detail.artistName,
+                                    modifier = Modifier
+                                        .size(210.dp)
+                                        .graphicsLayer {
+                                            val s = 1f + if (effectivePlaying) beat.kick * 0.045f else 0f
+                                            scaleX = s
+                                            scaleY = s
+                                        }
+                                        .border(
+                                            width = 1.5.dp,
+                                            color = primaryColor.copy(
+                                                alpha = if (effectivePlaying) 0.22f + beat.kick * 0.30f else 0.22f
+                                            ),
+                                            shape = RoundedCornerShape(24.dp)
+                                        )
+                                )
+                            }
                         }
                     }
 
-                    // Controls row under deck: live FFT permission chip OR cassette demo spin toggle
+                    // Status row under deck (only live FFT status when this track is actually playing)
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        if (!isThisTrackLive) {
-                            Row(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(50))
-                                    .background(Color.White.copy(alpha = 0.10f))
-                                    .clickable { previewSpinning = !previewSpinning }
-                                    .padding(horizontal = 12.dp, vertical = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Icon(
-                                    imageVector = AppIcons.Play,
-                                    contentDescription = null,
-                                    tint = primaryColor,
-                                    modifier = Modifier.size(12.dp)
-                                )
+                        when {
+                            isThisTrackLive && effectivePlaying && !hasAudioPermission -> {
+                                Row(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(50))
+                                        .background(YandexColors.YellowSoft)
+                                        .clickable(onClick = onRequestAudioPermission)
+                                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "⚡ Включить FFT-бит по звуку",
+                                        color = YandexColors.Yellow,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
+                            isThisTrackLive && effectivePlaying -> {
                                 Text(
-                                    text = if (previewSpinning) "Пауза кассеты" else "Крутить кассету",
-                                    color = Color.White,
+                                    text = if (beat.isLiveAudioFft) "● Синхронизация по звуку активна" else "● Ритм ${beat.effectiveBpm} BPM",
+                                    color = YandexColors.WaveEmerald,
                                     fontSize = 11.sp,
-                                    fontWeight = FontWeight.Bold
+                                    fontWeight = FontWeight.SemiBold
                                 )
                             }
-                        } else if (!hasAudioPermission) {
-                            Row(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(50))
-                                    .background(YandexColors.YellowSoft)
-                                    .clickable(onClick = requestAudioPermission)
-                                    .padding(horizontal = 12.dp, vertical = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
+                            isThisTrackLive -> {
                                 Text(
-                                    text = "⚡ Включить точный FFT-бит по звуку",
-                                    color = YandexColors.Yellow,
+                                    text = "❚❚ На паузе в Telegram",
+                                    color = YandexColors.TextSecondary,
                                     fontSize = 11.sp,
-                                    fontWeight = FontWeight.Bold
+                                    fontWeight = FontWeight.Medium
                                 )
                             }
-                        } else {
-                            Text(
-                                text = if (beat.isLiveAudioFft) "● Синхронизация по аудиовыходу активна" else "● Ритм ${beat.effectiveBpm} BPM",
-                                color = YandexColors.WaveEmerald,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.SemiBold
-                            )
+                            else -> {
+                                Text(
+                                    text = "Из истории прослушиваний",
+                                    color = YandexColors.TextMuted,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Medium
+                                )
+                            }
                         }
 
                         if (detail.bpm != null) {
@@ -390,7 +393,7 @@ fun TrackDetailScreen(
                         }
                     }
 
-                    // Title + Clickable Artist Card + Clickable Genre / Year chips
+                    // Title + Artist + Chips + Action Buttons (Текст + Уточнить трек)
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Text(
                             text = detail.title,
@@ -486,6 +489,42 @@ fun TrackDetailScreen(
                                 }
                             }
                         }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Button(
+                                onClick = {
+                                    onOpenLyrics(
+                                        detail.primaryArtist,
+                                        detail.title,
+                                        effectiveCover,
+                                        effectiveDurMs,
+                                        followLive && isThisTrackLive
+                                    )
+                                },
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = YandexColors.Yellow,
+                                    contentColor = YandexColors.OnYellow
+                                ),
+                                shape = RoundedCornerShape(50),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text("Текст песни", fontWeight = FontWeight.ExtraBold, fontSize = 13.sp)
+                            }
+                            Button(
+                                onClick = { showEditDialog = true },
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = Color.White.copy(alpha = 0.12f),
+                                    contentColor = Color.White
+                                ),
+                                shape = RoundedCornerShape(50),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text("Уточнить трек", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                            }
+                        }
                     }
                 }
             }
@@ -579,6 +618,273 @@ fun TrackDetailScreen(
             }
         }
     }
+
+    if (showEditDialog) {
+        FixTrackDialog(
+            detail = detail,
+            aiEnabled = aiEnabled,
+            onSearchByLyrics = onSearchByLyrics,
+            onIdentifyWithAi = onIdentifyWithAi,
+            onSave = { newArtist, newTitle, newGenre, newYear ->
+                onSaveManualEdit(detail.primaryArtist, detail.title, newArtist, newTitle, newGenre, newYear)
+                showEditDialog = false
+            },
+            onDismiss = { showEditDialog = false }
+        )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun FixTrackDialog(
+    detail: TrackDetailReport,
+    aiEnabled: Boolean,
+    onSearchByLyrics: suspend (String) -> List<LyricsSearchHit>,
+    onIdentifyWithAi: suspend (String, String, String?) -> AiResolvedTrack?,
+    onSave: (String, String, String, Int?) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val scope = rememberCoroutineScope()
+    var tabIndex by remember { mutableStateOf(0) } // 0 = По тексту / ИИ, 1 = Вручную
+
+    var titleText by remember { mutableStateOf(detail.title) }
+    var artistText by remember { mutableStateOf(detail.artistName) }
+    var yearText by remember { mutableStateOf(detail.releaseYear?.toString().orEmpty()) }
+    var selectedGenre by remember { mutableStateOf(detail.genre.ifBlank { GenreMapper.DEFAULT_TG_GENRE }) }
+
+    var snippet by remember { mutableStateOf("") }
+    var searching by remember { mutableStateOf(false) }
+    var statusNote by remember { mutableStateOf<String?>(null) }
+    var hits by remember { mutableStateOf<List<LyricsSearchHit>>(emptyList()) }
+
+    val textFieldColors = OutlinedTextFieldDefaults.colors(
+        focusedTextColor = YandexColors.TextPrimary,
+        unfocusedTextColor = YandexColors.TextPrimary,
+        focusedBorderColor = YandexColors.Yellow,
+        unfocusedBorderColor = Color.White.copy(alpha = 0.22f),
+        focusedLabelColor = YandexColors.Yellow,
+        unfocusedLabelColor = YandexColors.TextSecondary,
+        cursorColor = YandexColors.Yellow
+    )
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = YandexColors.SurfaceElevated,
+        title = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = "Уточнить трек",
+                    color = YandexColors.TextPrimary,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 18.sp
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(50))
+                        .background(Color.Black.copy(alpha = 0.3f))
+                        .padding(3.dp)
+                ) {
+                    DetailViewToggle("По тексту / ИИ", selected = tabIndex == 0) { tabIndex = 0 }
+                    Spacer(modifier = Modifier.width(4.dp))
+                    DetailViewToggle("Вручную", selected = tabIndex == 1) { tabIndex = 1 }
+                }
+            }
+        },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 380.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                if (tabIndex == 0) {
+                    Text(
+                        text = "Вставь строчку из песни — найдём официальный трек через LRCLIB" +
+                            if (aiEnabled) " или открытую ИИ-модель." else ".",
+                        color = YandexColors.TextSecondary,
+                        fontSize = 12.sp
+                    )
+                    OutlinedTextField(
+                        value = snippet,
+                        onValueChange = { snippet = it },
+                        label = { Text("Строчка текста (необяз. для ИИ)") },
+                        singleLine = false,
+                        maxLines = 3,
+                        colors = textFieldColors,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(
+                            onClick = {
+                                if (snippet.trim().length < 4) {
+                                    statusNote = "Введи хотя бы 4 символа текста"
+                                    return@Button
+                                }
+                                scope.launch {
+                                    searching = true
+                                    statusNote = null
+                                    hits = onSearchByLyrics(snippet)
+                                    if (hits.isEmpty()) statusNote = "По тексту ничего не нашлось"
+                                    searching = false
+                                }
+                            },
+                            enabled = !searching,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = YandexColors.Yellow,
+                                contentColor = YandexColors.OnYellow
+                            ),
+                            shape = RoundedCornerShape(50),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("Искать по тексту", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        }
+                        if (aiEnabled) {
+                            Button(
+                                onClick = {
+                                    scope.launch {
+                                        searching = true
+                                        statusNote = "Спрашиваем ИИ…"
+                                        val res = onIdentifyWithAi(detail.artistName, detail.title, snippet.ifBlank { null })
+                                        if (res != null) {
+                                            artistText = res.artist
+                                            titleText = res.title
+                                            if (res.releaseYear != null) yearText = res.releaseYear.toString()
+                                            if (!res.genre.isNullOrBlank()) selectedGenre = res.genre
+                                            statusNote = "Найдено: ${res.artist} — ${res.title}"
+                                            tabIndex = 1
+                                        } else {
+                                            statusNote = "ИИ не смог уверенно определить трек"
+                                        }
+                                        searching = false
+                                    }
+                                },
+                                enabled = !searching,
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = Color.White.copy(alpha = 0.14f),
+                                    contentColor = Color.White
+                                ),
+                                shape = RoundedCornerShape(50)
+                            ) {
+                                Text("ИИ", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+
+                    if (searching) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp,
+                                color = YandexColors.Yellow
+                            )
+                            Text("Поиск…", color = YandexColors.TextSecondary, fontSize = 12.sp)
+                        }
+                    }
+                    if (!statusNote.isNullOrBlank()) {
+                        Text(statusNote!!, color = YandexColors.Yellow, fontSize = 12.sp)
+                    }
+                    hits.forEach { hit ->
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(Color.White.copy(alpha = 0.08f))
+                                .clickable {
+                                    artistText = hit.artistName
+                                    titleText = hit.trackName
+                                    tabIndex = 1
+                                }
+                                .padding(10.dp)
+                        ) {
+                            Text(hit.trackName, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                            Text(
+                                buildString {
+                                    append(hit.artistName)
+                                    hit.albumName?.let { append(" • $it") }
+                                },
+                                color = YandexColors.TextSecondary,
+                                fontSize = 11.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                } else {
+                    OutlinedTextField(
+                        value = titleText,
+                        onValueChange = { titleText = it },
+                        label = { Text("Название трека") },
+                        singleLine = true,
+                        colors = textFieldColors,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = artistText,
+                        onValueChange = { artistText = it },
+                        label = { Text("Исполнитель") },
+                        singleLine = true,
+                        colors = textFieldColors,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = yearText,
+                        onValueChange = { if (it.length <= 4) yearText = it.filter(Char::isDigit) },
+                        label = { Text("Год оригинального выхода") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        colors = textFieldColors,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Text("Жанр", color = YandexColors.TextSecondary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        GenreMapper.allBaseGenres.forEach { g ->
+                            val selected = selectedGenre == g
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(50))
+                                    .background(if (selected) YandexColors.Yellow else Color.White.copy(alpha = 0.09f))
+                                    .clickable { selectedGenre = g }
+                                    .padding(horizontal = 10.dp, vertical = 5.dp)
+                            ) {
+                                Text(
+                                    text = g,
+                                    color = if (selected) YandexColors.OnYellow else YandexColors.TextPrimary,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            if (tabIndex == 1) {
+                TextButton(
+                    onClick = {
+                        val y = yearText.toIntOrNull()?.takeIf { it in 1900..2035 }
+                        onSave(artistText.trim(), titleText.trim(), selectedGenre, y)
+                    },
+                    enabled = artistText.isNotBlank() && titleText.isNotBlank()
+                ) {
+                    Text("Сохранить", color = YandexColors.Yellow, fontWeight = FontWeight.Bold)
+                }
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Закрыть", color = YandexColors.TextPrimary)
+            }
+        }
+    )
 }
 
 @Composable

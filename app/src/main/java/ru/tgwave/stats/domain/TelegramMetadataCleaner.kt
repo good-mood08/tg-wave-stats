@@ -25,7 +25,7 @@ object TelegramMetadataCleaner {
         RegexOption.IGNORE_CASE
     )
     private val bitrateBracketRegex = Regex(
-        "[\\[(]\\s*(?:\\d{2,4}\\s*kbps|flac|mp3|hq|orig|original|tg|vk|muz|music|download|скачать)\\s*[\\])]",
+        "[\\[(]\\s*(?:\\d{2,4}\\s*kbps|flac|mp3|hq|hd|4k|orig|original|tg|vk|muz|music|download|скачать|explicit|clean|official(?:\\s+music)?\\s*(?:audio|video|lyric(?:s)?\\s*video|visualizer)?|lyric(?:s)?\\s*video|music\\s*video|audio|visualizer)\\s*[\\])]",
         RegexOption.IGNORE_CASE
     )
     private val standaloneBitrateRegex = Regex("\\b(?:128|192|256|320)\\s*kbps\\b", RegexOption.IGNORE_CASE)

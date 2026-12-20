@@ -222,6 +222,37 @@ suspend fun extractVibrantCoverColors(
     }
 }
 
+private const val MAX_ARTWORK_CACHE_BYTES = 100L * 1024L * 1024L
+
+private fun persistentArtworkDir(cacheDir: File): File {
+    val parent = cacheDir.parentFile
+    return if (parent != null) File(parent, "files/artwork_cache") else File(cacheDir, "artwork_cache")
+}
+
+private fun findCachedArtworkFile(cacheDir: File, url: String): File? {
+    val name = "cover_${url.hashCode()}.img"
+    val candidates = listOf(
+        File(persistentArtworkDir(cacheDir), name),
+        File(File(cacheDir, "artwork_cache"), name),
+        File(File(cacheDir, "http_artwork"), name)
+    )
+    return candidates.firstOrNull { it.exists() && it.length() > 256L }
+}
+
+private fun trimArtworkCacheIfNeeded(dir: File, maxBytes: Long = MAX_ARTWORK_CACHE_BYTES) {
+    runCatching {
+        val files = dir.listFiles()?.filter { it.isFile } ?: return
+        var total = files.sumOf { it.length() }
+        if (total <= maxBytes) return
+        val sortedOldest = files.sortedBy { it.lastModified() }
+        for (file in sortedOldest) {
+            if (total <= maxBytes * 8 / 10) break
+            val len = file.length()
+            if (file.delete()) total -= len
+        }
+    }
+}
+
 fun loadCachedBitmapSync(cacheDir: File, imageUrl: String?): Bitmap? {
     if (imageUrl.isNullOrBlank()) return null
     return try {
@@ -232,8 +263,8 @@ fun loadCachedBitmapSync(cacheDir: File, imageUrl: String?): Bitmap? {
                 if (file.exists()) BitmapFactory.decodeFile(file.absolutePath) else null
             }
             imageUrl.startsWith("http", ignoreCase = true) -> {
-                val file = File(File(cacheDir, "http_artwork"), "cover_${imageUrl.hashCode()}.img")
-                if (file.exists() && file.length() > 256L) BitmapFactory.decodeFile(file.absolutePath) else null
+                val file = findCachedArtworkFile(cacheDir, imageUrl) ?: return null
+                BitmapFactory.decodeFile(file.absolutePath)
             }
             else -> null
         } ?: return null
@@ -256,24 +287,27 @@ internal suspend fun loadImageBitmap(source: String, cacheDir: File): ImageBitma
             if (!file.exists()) return@withContext null
             BitmapFactory.decodeFile(file.absolutePath)?.asImageBitmap()
         } else if (source.startsWith("http", ignoreCase = true)) {
-            val dir = File(cacheDir, "http_artwork")
+            val dir = persistentArtworkDir(cacheDir)
             if (!dir.exists()) dir.mkdirs()
-            val cachedFile = File(dir, "cover_${source.hashCode()}.img")
-            if (cachedFile.exists() && cachedFile.length() > 256L) {
-                BitmapFactory.decodeFile(cachedFile.absolutePath)?.asImageBitmap()?.let { return@withContext it }
+            val existing = findCachedArtworkFile(cacheDir, source)
+            if (existing != null) {
+                runCatching { existing.setLastModified(System.currentTimeMillis()) }
+                BitmapFactory.decodeFile(existing.absolutePath)?.asImageBitmap()?.let { return@withContext it }
             }
 
+            val cachedFile = File(dir, "cover_${source.hashCode()}.img")
             val conn = (URL(source).openConnection() as? HttpURLConnection) ?: return@withContext null
             try {
-                conn.connectTimeout = 5000
-                conn.readTimeout = 5000
-                conn.setRequestProperty("User-Agent", "TGWaveAndroid/1.0")
+                conn.connectTimeout = 6000
+                conn.readTimeout = 6000
+                conn.setRequestProperty("User-Agent", "TGWaveStats/1.1")
                 if (conn.responseCode !in 200..299) return@withContext null
                 val bytes = conn.inputStream.use { it.readBytes() }
                 if (bytes.size <= 256) return@withContext null
-                val tmp = File(dir, "tmp_${source.hashCode()}.img")
+                val tmp = File(dir, "tmp_${source.hashCode()}_${System.nanoTime()}.img")
                 tmp.writeBytes(bytes)
                 tmp.renameTo(cachedFile)
+                trimArtworkCacheIfNeeded(dir)
                 BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
             } finally {
                 conn.disconnect()

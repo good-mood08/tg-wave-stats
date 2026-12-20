@@ -161,6 +161,7 @@ fun YandexMiniPlayerBar(
     coverUrl: String? = null,
     beat: BeatFrame? = null,
     onClick: () -> Unit = {},
+    onOpenLyrics: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val progress = if (liveNowPlaying.durationMs > 0L) {
@@ -219,13 +220,21 @@ fun YandexMiniPlayerBar(
                 )
             }
             Spacer(modifier = Modifier.width(8.dp))
-            Text(
-                text = timeLabel,
-                color = YandexColors.TextSecondary,
-                fontSize = 11.sp,
-                fontWeight = FontWeight.Medium,
-                style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum")
-            )
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(50))
+                    .background(Color.White.copy(alpha = 0.12f))
+                    .clickable { onOpenLyrics() }
+                    .padding(horizontal = 9.dp, vertical = 5.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = "Текст",
+                    color = Color.White,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            }
             Spacer(modifier = Modifier.width(8.dp))
             if (beat != null) {
                 BeatEqualizerBars(
@@ -239,7 +248,7 @@ fun YandexMiniPlayerBar(
                     color = YandexColors.Yellow
                 )
             }
-            Spacer(modifier = Modifier.width(6.dp))
+            Spacer(modifier = Modifier.width(4.dp))
             Text(
                 text = "›",
                 color = YandexColors.TextMuted,

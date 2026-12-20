@@ -19,6 +19,7 @@ import ru.tgwave.stats.domain.PeriodReport
 import ru.tgwave.stats.domain.StatsCalculator
 import ru.tgwave.stats.domain.TrackDetailReport
 import ru.tgwave.stats.domain.YearMonthKey
+import ru.tgwave.stats.service.BackgroundJobs
 import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalTime
@@ -29,7 +30,9 @@ class StatsRepository private constructor(context: Context) {
 
     private val appContext = context.applicationContext
     private val db = StatsDatabaseHelper(appContext)
-    private val enricher = MetadataEnricher(db)
+    val aiResolver = AiTrackResolver(appContext)
+    private val enricher = MetadataEnricher(appContext, db, aiResolver)
+    private val lyricsRepo = LyricsRepository(db)
     private val prefs: SharedPreferences =
         appContext.getSharedPreferences("tg_wave_prefs", Context.MODE_PRIVATE)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -43,10 +46,13 @@ class StatsRepository private constructor(context: Context) {
     private val _fuzzyMatchingEnabled = MutableStateFlow(prefs.getBoolean(KEY_FUZZY_MATCHING, true))
     val fuzzyMatchingEnabled: StateFlow<Boolean> = _fuzzyMatchingEnabled.asStateFlow()
 
+    val aiSettings: StateFlow<AiSettings> = aiResolver.settings
+
     private val _diagnosticLogs = MutableStateFlow<List<String>>(emptyList())
     val diagnosticLogs: StateFlow<List<String>> = _diagnosticLogs.asStateFlow()
 
     init {
+        BackgroundJobs.scheduleWatchdog(appContext)
         scope.launch {
             runCatching {
                 if (!prefs.getBoolean(KEY_DEDUP_FRAGMENTED_V1, false)) {
@@ -54,9 +60,11 @@ class StatsRepository private constructor(context: Context) {
                     prefs.edit().putBoolean(KEY_DEDUP_FRAGMENTED_V1, true).apply()
                     if (merged > 0) notifyChanged()
                 }
-                if (!prefs.getBoolean(KEY_YANDEX_MIGRATED, false)) {
-                    refreshAllEnrichments(force = true)
-                    prefs.edit().putBoolean(KEY_YANDEX_MIGRATED, true).apply()
+                if (!isCatalogV5Migrated()) {
+                    val completed = runCatalogV5MigrationIfNeeded()
+                    if (!completed) {
+                        BackgroundJobs.scheduleOfflineSync(appContext)
+                    }
                 } else {
                     refreshMissingEnrichments()
                 }
@@ -65,6 +73,48 @@ class StatsRepository private constructor(context: Context) {
     }
 
     private val logTimeFormatter = DateTimeFormatter.ofPattern("HH:mm:ss")
+
+    fun isCatalogV5Migrated(): Boolean = prefs.getBoolean(KEY_CATALOG_V5_MIGRATED, false)
+
+    suspend fun runCatalogV5MigrationIfNeeded(): Boolean {
+        if (isCatalogV5Migrated()) return true
+        val all = db.getAllDistinctTracks(maxItems = 250)
+        if (all.isEmpty()) {
+            prefs.edit().putBoolean(KEY_CATALOG_V5_MIGRATED, true).apply()
+            return true
+        }
+        var hitOffline = false
+        var updated = 0
+        for ((artist, title) in all) {
+            val enriched = enricher.enrich(artist, title, forceRefresh = true, allowAiFallback = false)
+            if (enriched.wasOffline) {
+                hitOffline = true
+                break
+            }
+            db.updateEventsEnrichment(
+                primaryArtist = artist,
+                title = title,
+                genre = enriched.genre,
+                coverUrl = enriched.coverUrl,
+                artistImageUrl = enriched.artistImageUrl,
+                canonicalArtist = enriched.canonicalArtist,
+                canonicalTitle = enriched.canonicalTitle,
+                releaseYear = enriched.releaseYear,
+                bpm = enriched.bpm,
+                forceCanonicalUpdate = enriched.isVerified
+            )
+            updated++
+            if (updated % 4 == 0) notifyChanged()
+        }
+        if (hitOffline) {
+            BackgroundJobs.scheduleOfflineSync(appContext)
+            return false
+        }
+        db.deduplicateAdjacentFragmentedPlays()
+        prefs.edit().putBoolean(KEY_CATALOG_V5_MIGRATED, true).apply()
+        notifyChanged()
+        return true
+    }
 
     fun appendDiagnosticLog(entry: String) {
         val stamp = LocalTime.now().format(logTimeFormatter)
@@ -86,8 +136,16 @@ class StatsRepository private constructor(context: Context) {
         _fuzzyMatchingEnabled.value = enabled
     }
 
+    fun updateAiSettings(settings: AiSettings) {
+        aiResolver.updateSettings(settings)
+    }
+
     fun updateLiveNowPlaying(nowPlaying: LiveNowPlaying?) {
         _liveNowPlaying.value = nowPlaying
+    }
+
+    fun notifyUiResumed() {
+        notifyChanged()
     }
 
     fun recordOrContinuePlay(
@@ -104,7 +162,8 @@ class StatsRepository private constructor(context: Context) {
         enrichedArtistImageUrl: String? = null,
         enrichedGenre: String? = null,
         enrichedReleaseYear: Int? = null,
-        enrichedBpm: Int? = null
+        enrichedBpm: Int? = null,
+        notifyUi: Boolean = true
     ): Pair<Long, Long> {
         val continuable = db.findContinuableEvent(
             primaryArtist = primaryArtist,
@@ -119,7 +178,7 @@ class StatsRepository private constructor(context: Context) {
                 if (durationMs > 0L) total.coerceAtMost(durationMs + 10_000L) else total
             }
             db.updateEventListenedMs(existingId, mergedListened)
-            notifyChanged()
+            if (notifyUi) notifyChanged()
             return existingId to prevListenedMs
         }
 
@@ -143,9 +202,13 @@ class StatsRepository private constructor(context: Context) {
                 isDemo = false
             )
         )
-        notifyChanged()
+        if (notifyUi) notifyChanged()
         scope.launch {
             val enriched = enricher.enrich(primaryArtist, title)
+            if (enriched.wasOffline) {
+                BackgroundJobs.scheduleOfflineSync(appContext)
+                return@launch
+            }
             db.updateEventsEnrichment(
                 primaryArtist = primaryArtist,
                 title = title,
@@ -155,9 +218,10 @@ class StatsRepository private constructor(context: Context) {
                 canonicalArtist = enriched.canonicalArtist,
                 canonicalTitle = enriched.canonicalTitle,
                 releaseYear = enriched.releaseYear,
-                bpm = enriched.bpm
+                bpm = enriched.bpm,
+                forceCanonicalUpdate = enriched.isVerified
             )
-            notifyChanged()
+            if (notifyUi) notifyChanged()
         }
         return id to 0L
     }
@@ -166,21 +230,83 @@ class StatsRepository private constructor(context: Context) {
         return enricher.enrich(artist, title)
     }
 
-    fun updatePlayDuration(eventId: Long, listenedMs: Long) {
+    suspend fun lookupByExactArtistAndTitle(artist: String, title: String): EnrichedTrackInfo {
+        return enricher.lookupByExactArtistAndTitle(artist, title)
+    }
+
+    suspend fun getLyrics(
+        artist: String,
+        title: String,
+        durationMs: Long = 0L,
+        forceRefresh: Boolean = false
+    ): TrackLyrics? = lyricsRepo.getLyrics(artist, title, durationMs, forceRefresh)
+
+    suspend fun searchLyricsBySnippet(snippet: String): List<LyricsSearchHit> =
+        lyricsRepo.searchBySnippet(snippet)
+
+    suspend fun identifyTrackWithAi(
+        rawArtist: String,
+        rawTitle: String,
+        lyricsSnippet: String? = null
+    ): AiResolvedTrack? = aiResolver.resolveTrack(rawArtist, rawTitle, lyricsSnippet)
+
+    suspend fun applyManualTrackOverride(
+        oldPrimaryArtist: String,
+        oldTitle: String,
+        newArtist: String,
+        newTitle: String,
+        newGenre: String,
+        newReleaseYear: Int?,
+        fetchCatalogArtwork: Boolean = true
+    ) {
+        var coverUrl: String? = null
+        var artistImgUrl: String? = null
+        var bpm: Int? = null
+        var finalGenre = newGenre
+        var finalYear = newReleaseYear
+        if (fetchCatalogArtwork) {
+            val found = runCatching {
+                enricher.lookupByExactArtistAndTitle(newArtist, newTitle)
+            }.getOrNull()
+            if (found != null && !found.wasOffline) {
+                coverUrl = found.coverUrl
+                artistImgUrl = found.artistImageUrl
+                bpm = found.bpm
+                if (finalGenre.isBlank() || finalGenre == GenreMapper.DEFAULT_TG_GENRE) {
+                    finalGenre = found.genre
+                }
+                if (finalYear == null) finalYear = found.releaseYear
+            }
+        }
+        db.applyManualTrackOverride(
+            oldPrimaryArtist = oldPrimaryArtist,
+            oldTitle = oldTitle,
+            newArtist = newArtist,
+            newTitle = newTitle,
+            newGenre = finalGenre,
+            newReleaseYear = finalYear,
+            coverUrl = coverUrl,
+            artistImageUrl = artistImgUrl,
+            bpm = bpm
+        )
+        notifyChanged()
+    }
+
+    fun updatePlayDuration(eventId: Long, listenedMs: Long, notifyUi: Boolean = true) {
         if (eventId <= 0L) return
         scope.launch {
             db.updateEventListenedMs(eventId, listenedMs)
-            notifyChanged()
+            if (notifyUi) notifyChanged()
         }
     }
 
-    suspend fun refreshMissingEnrichments(): Int {
-        val missing = db.getDistinctTracksNeedingEnrichment(maxItems = 60)
+    suspend fun refreshMissingEnrichments(maxItems: Int = 60): Int {
+        val missing = db.getDistinctTracksNeedingEnrichment(maxItems = maxItems)
         return enrichTrackPairs(missing, forceRefresh = false)
     }
 
     suspend fun refreshAllEnrichments(force: Boolean = true): Int {
-        val all = db.getAllDistinctTracks(maxItems = 120)
+        val all = db.getAllDistinctTracks(maxItems = 250)
         return enrichTrackPairs(all, forceRefresh = force)
     }
 
@@ -189,8 +315,13 @@ class StatsRepository private constructor(context: Context) {
         forceRefresh: Boolean
     ): Int {
         var updated = 0
+        var hitOffline = false
         for ((artist, title) in pairs) {
             val enriched = enricher.enrich(artist, title, forceRefresh = forceRefresh)
+            if (enriched.wasOffline) {
+                hitOffline = true
+                break
+            }
             db.updateEventsEnrichment(
                 primaryArtist = artist,
                 title = title,
@@ -200,12 +331,16 @@ class StatsRepository private constructor(context: Context) {
                 canonicalArtist = enriched.canonicalArtist,
                 canonicalTitle = enriched.canonicalTitle,
                 releaseYear = enriched.releaseYear,
-                bpm = enriched.bpm
+                bpm = enriched.bpm,
+                forceCanonicalUpdate = enriched.isVerified
             )
             updated++
             if (updated % 4 == 0) notifyChanged()
         }
-        notifyChanged()
+        if (hitOffline) {
+            BackgroundJobs.scheduleOfflineSync(appContext)
+        }
+        if (updated > 0) notifyChanged()
         return updated
     }
 
@@ -272,7 +407,7 @@ class StatsRepository private constructor(context: Context) {
 
     companion object {
         private const val KEY_FUZZY_MATCHING = "fuzzy_tg_packages"
-        private const val KEY_YANDEX_MIGRATED = "yandex_catalog_v4_bpm_migrated"
+        private const val KEY_CATALOG_V5_MIGRATED = "catalog_v5_accurate_migrated"
         private const val KEY_DEDUP_FRAGMENTED_V1 = "dedup_fragmented_v1_done"
 
         @Volatile

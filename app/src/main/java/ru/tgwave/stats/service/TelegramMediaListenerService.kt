@@ -45,7 +45,8 @@ class TelegramMediaListenerService : NotificationListenerService() {
     private val controllerCallbacks = mutableMapOf<MediaSession.Token, MediaController.Callback>()
     private var activeSessionToken: MediaSession.Token? = null
 
-    private var tickerJob: Job? = null
+    private var commitJob: Job? = null
+    private var uiTickerJob: Job? = null
     private var lastDiagnosticSignature: String? = null
 
     private data class TrackedPlayback(
@@ -83,9 +84,11 @@ class TelegramMediaListenerService : NotificationListenerService() {
 
     override fun onCreate() {
         super.onCreate()
+        activeInstance = this
         repository = StatsRepository.getInstance(applicationContext)
         listenerComponent = ComponentName(this, TelegramMediaListenerService::class.java)
         mediaSessionManager = getSystemService(Context.MEDIA_SESSION_SERVICE) as? MediaSessionManager
+        BackgroundJobs.scheduleWatchdog(applicationContext)
     }
 
     override fun onListenerConnected() {
@@ -114,6 +117,7 @@ class TelegramMediaListenerService : NotificationListenerService() {
 
     override fun onDestroy() {
         isServiceConnected = false
+        if (activeInstance === this) activeInstance = null
         super.onDestroy()
         finalizeCurrentPlayback()
         clearAllControllers()
@@ -237,8 +241,38 @@ class TelegramMediaListenerService : NotificationListenerService() {
         for (token in tokens) {
             unregisterController(token)
         }
-        tickerJob?.cancel()
-        tickerJob = null
+        commitJob?.cancel()
+        commitJob = null
+        uiTickerJob?.cancel()
+        uiTickerJob = null
+    }
+
+    private fun onUiObservingChanged(observing: Boolean) {
+        serviceScope.launch {
+            val tracked = currentPlayback
+            if (!observing) {
+                uiTickerJob?.cancel()
+                uiTickerJob = null
+            } else if (tracked != null) {
+                publishLive(tracked)
+                ensureUiTickerRunning(tracked)
+            }
+        }
+    }
+
+    private fun seekActiveController(positionMs: Long): Boolean {
+        val token = activeSessionToken ?: return false
+        val controller = registeredControllers[token] ?: return false
+        return runCatching {
+            controller.transportControls.seekTo(positionMs.coerceAtLeast(0L))
+            currentPlayback?.let { tracked ->
+                tracked.playbackStateAnchorPositionMs = positionMs.coerceAtLeast(0L)
+                tracked.playbackStateAnchorElapsedMs = SystemClock.elapsedRealtime()
+                tracked.lastKnownPositionMs = positionMs.coerceAtLeast(0L)
+                publishLive(tracked)
+            }
+            true
+        }.getOrDefault(false)
     }
 
     private fun evaluateController(controller: MediaController) {
@@ -364,7 +398,9 @@ class TelegramMediaListenerService : NotificationListenerService() {
                         tracked.bpm = preview.bpm
                     }
                     val resolvedArtist = preview.canonicalArtist
-                    if (tracked.primaryArtist == "Неизвестный артист" && !resolvedArtist.isNullOrBlank()) {
+                    val shouldApplyCanonical = !resolvedArtist.isNullOrBlank() &&
+                        (tracked.primaryArtist == "Неизвестный артист" || preview.isVerified)
+                    if (shouldApplyCanonical && resolvedArtist != null) {
                         tracked.primaryArtist = TelegramMetadataCleaner.extractPrimaryArtist(resolvedArtist)
                         tracked.artistsDisplay = resolvedArtist
                         if (!preview.canonicalTitle.isNullOrBlank()) {
@@ -372,10 +408,12 @@ class TelegramMediaListenerService : NotificationListenerService() {
                         }
                         logDiagnostic(
                             "autores_${tracked.sessionKey}_${tracked.artistsDisplay}",
-                            "Авто-распознан артист: ${tracked.artistsDisplay} — ${tracked.title}"
+                            "Распознан трек: ${tracked.artistsDisplay} — ${tracked.title}"
                         )
                     }
-                    publishLive(tracked)
+                    if (isUiObserving) {
+                        publishLive(tracked)
+                    }
                 }
             }
             updateTickerAndPublish()
@@ -415,34 +453,70 @@ class TelegramMediaListenerService : NotificationListenerService() {
     private fun updateTickerAndPublish() {
         val tracked = currentPlayback
         if (tracked == null) {
-            tickerJob?.cancel()
-            tickerJob = null
+            commitJob?.cancel()
+            commitJob = null
+            uiTickerJob?.cancel()
+            uiTickerJob = null
             repository.updateLiveNowPlaying(null)
             return
         }
 
-        publishLive(tracked)
+        if (isUiObserving) {
+            publishLive(tracked)
+        }
         if (tracked.isPlaying) {
-            if (tickerJob?.isActive != true) {
-                tickerJob = serviceScope.launch {
-                    var tickCount = 0
-                    while (isActive) {
-                        val active = currentPlayback ?: break
-                        if (!active.isPlaying) break
-                        tickCount++
-                        val shouldFlush = (active.committedEventId == null && tickCount % 2 == 0) ||
-                            (tickCount % 6 == 0)
-                        if (shouldFlush) {
-                            flushOrCommit(active)
-                        }
-                        publishLive(active)
-                        delay(500L)
-                    }
-                }
+            ensureCommitJobRunning(tracked)
+            if (isUiObserving) {
+                ensureUiTickerRunning(tracked)
+            } else {
+                uiTickerJob?.cancel()
+                uiTickerJob = null
             }
         } else {
-            tickerJob?.cancel()
-            tickerJob = null
+            commitJob?.cancel()
+            commitJob = null
+            uiTickerJob?.cancel()
+            uiTickerJob = null
+        }
+    }
+
+    private fun ensureCommitJobRunning(tracked: TrackedPlayback) {
+        if (commitJob?.isActive == true) return
+        commitJob = serviceScope.launch {
+            while (isActive) {
+                val active = currentPlayback ?: break
+                if (!active.isPlaying) break
+                if (active.committedEventId == null) {
+                    val thresholdMs = if (active.durationMs in 1L..29_999L) {
+                        (active.durationMs / 3L).coerceAtLeast(5_000L)
+                    } else {
+                        10_000L
+                    }
+                    val remaining = (thresholdMs - currentAccumulatedMs(active)).coerceAtLeast(250L)
+                    delay(remaining)
+                    val stillActive = currentPlayback ?: break
+                    if (!stillActive.isPlaying) break
+                    flushOrCommit(stillActive, notifyUi = isUiObserving)
+                } else {
+                    delay(60_000L)
+                    val stillActive = currentPlayback ?: break
+                    if (!stillActive.isPlaying) break
+                    flushOrCommit(stillActive, notifyUi = isUiObserving)
+                }
+            }
+        }
+    }
+
+    private fun ensureUiTickerRunning(tracked: TrackedPlayback) {
+        if (!tracked.isPlaying || !isUiObserving) return
+        if (uiTickerJob?.isActive == true) return
+        uiTickerJob = serviceScope.launch {
+            while (isActive && isUiObserving) {
+                val active = currentPlayback ?: break
+                if (!active.isPlaying) break
+                publishLive(active)
+                delay(500L)
+            }
         }
     }
 
@@ -492,7 +566,7 @@ class TelegramMediaListenerService : NotificationListenerService() {
         return tracked.accumulatedMs + extra
     }
 
-    private fun flushOrCommit(tracked: TrackedPlayback) {
+    private fun flushOrCommit(tracked: TrackedPlayback, notifyUi: Boolean = isUiObserving) {
         val sessionListened = currentAccumulatedMs(tracked)
         val thresholdMs = if (tracked.durationMs in 1L..29_999L) {
             (tracked.durationMs / 3L).coerceAtLeast(5_000L)
@@ -516,7 +590,8 @@ class TelegramMediaListenerService : NotificationListenerService() {
                 enrichedArtistImageUrl = tracked.remoteArtistImageUrl,
                 enrichedGenre = tracked.genre,
                 enrichedReleaseYear = tracked.releaseYear,
-                enrichedBpm = tracked.bpm
+                enrichedBpm = tracked.bpm,
+                notifyUi = notifyUi
             )
             tracked.committedEventId = id
             tracked.baseListenedMs = mergedBaseMs
@@ -529,7 +604,7 @@ class TelegramMediaListenerService : NotificationListenerService() {
             val totalListened = tracked.baseListenedMs + sessionListened
             // Handle Telegram loop mode ("Зациклить трек") where PlaybackState.position may remain 0
             if (tracked.durationMs >= 20_000L && totalListened >= tracked.durationMs + 8_000L) {
-                repository.updatePlayDuration(tracked.committedEventId!!, tracked.durationMs)
+                repository.updatePlayDuration(tracked.committedEventId!!, tracked.durationMs, notifyUi = notifyUi)
                 tracked.startedAtEpochMs = System.currentTimeMillis()
                 tracked.accumulatedMs = 0L
                 tracked.baseListenedMs = 0L
@@ -545,7 +620,7 @@ class TelegramMediaListenerService : NotificationListenerService() {
                 } else {
                     totalListened
                 }
-                repository.updatePlayDuration(tracked.committedEventId!!, capped)
+                repository.updatePlayDuration(tracked.committedEventId!!, capped, notifyUi = notifyUi)
             }
         }
     }
@@ -560,10 +635,12 @@ class TelegramMediaListenerService : NotificationListenerService() {
             tracked.lastPlayingStartedElapsedMs = null
             tracked.isPlaying = false
         }
-        flushOrCommit(tracked)
+        flushOrCommit(tracked, notifyUi = isUiObserving)
         currentPlayback = null
-        tickerJob?.cancel()
-        tickerJob = null
+        commitJob?.cancel()
+        commitJob = null
+        uiTickerJob?.cancel()
+        uiTickerJob = null
         repository.updateLiveNowPlaying(null)
     }
 
@@ -651,6 +728,22 @@ class TelegramMediaListenerService : NotificationListenerService() {
         @Volatile
         var isServiceConnected: Boolean = false
             private set
+
+        @Volatile
+        var isUiObserving: Boolean = false
+            private set
+
+        @Volatile
+        private var activeInstance: TelegramMediaListenerService? = null
+
+        fun setUiObserving(observing: Boolean) {
+            isUiObserving = observing
+            activeInstance?.onUiObservingChanged(observing)
+        }
+
+        fun seekCurrentPlayback(positionMs: Long): Boolean {
+            return activeInstance?.seekActiveController(positionMs) ?: false
+        }
 
         fun ensureServiceBound(context: Context, forceToggle: Boolean = false) {
             if (!isNotificationAccessGranted(context)) return

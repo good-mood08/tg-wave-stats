@@ -20,6 +20,17 @@ data class EnrichmentRecord(
     val artistImageUrl: String?,
     val releaseYear: Int? = null,
     val bpm: Int? = null,
+    val isVerified: Boolean = false,
+    val updatedAt: Long
+)
+
+data class LyricsRecord(
+    val lookupKey: String,
+    val trackName: String?,
+    val artistName: String?,
+    val syncedLrc: String?,
+    val plainLyrics: String?,
+    val isInstrumental: Boolean,
     val updatedAt: Long
 )
 
@@ -47,7 +58,8 @@ class StatsDatabaseHelper(context: Context) : SQLiteOpenHelper(
                 artist_image_url TEXT,
                 release_year INTEGER,
                 bpm INTEGER,
-                is_demo INTEGER NOT NULL DEFAULT 0
+                is_demo INTEGER NOT NULL DEFAULT 0,
+                manual_override INTEGER NOT NULL DEFAULT 0
             )
             """.trimIndent()
         )
@@ -66,6 +78,25 @@ class StatsDatabaseHelper(context: Context) : SQLiteOpenHelper(
                 artist_image_url TEXT,
                 release_year INTEGER,
                 bpm INTEGER,
+                is_verified INTEGER NOT NULL DEFAULT 0,
+                updated_at INTEGER NOT NULL
+            )
+            """.trimIndent()
+        )
+
+        createLyricsTable(db)
+    }
+
+    private fun createLyricsTable(db: SQLiteDatabase) {
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS $TABLE_LYRICS (
+                lookup_key TEXT PRIMARY KEY,
+                track_name TEXT,
+                artist_name TEXT,
+                synced_lrc TEXT,
+                plain_lyrics TEXT,
+                is_instrumental INTEGER NOT NULL DEFAULT 0,
                 updated_at INTEGER NOT NULL
             )
             """.trimIndent()
@@ -80,6 +111,11 @@ class StatsDatabaseHelper(context: Context) : SQLiteOpenHelper(
         if (oldVersion < 3) {
             runCatching { db.execSQL("ALTER TABLE $TABLE_EVENTS ADD COLUMN bpm INTEGER") }
             runCatching { db.execSQL("ALTER TABLE $TABLE_CACHE ADD COLUMN bpm INTEGER") }
+        }
+        if (oldVersion < 4) {
+            runCatching { db.execSQL("ALTER TABLE $TABLE_EVENTS ADD COLUMN manual_override INTEGER NOT NULL DEFAULT 0") }
+            runCatching { db.execSQL("ALTER TABLE $TABLE_CACHE ADD COLUMN is_verified INTEGER NOT NULL DEFAULT 0") }
+            runCatching { createLyricsTable(db) }
         }
     }
 
@@ -265,11 +301,14 @@ class StatsDatabaseHelper(context: Context) : SQLiteOpenHelper(
         canonicalArtist: String? = null,
         canonicalTitle: String? = null,
         releaseYear: Int? = null,
-        bpm: Int? = null
+        bpm: Int? = null,
+        forceCanonicalUpdate: Boolean = false
     ) {
         val db = writableDatabase
-        val shouldResolveUnknown = primaryArtist == "Неизвестный артист" && !canonicalArtist.isNullOrBlank()
-        val resolvedPrimary = if (shouldResolveUnknown) {
+        val shouldApplyCanonical = (primaryArtist == "Неизвестный артист" || forceCanonicalUpdate) &&
+            !canonicalArtist.isNullOrBlank() &&
+            (!canonicalTitle.isNullOrBlank() || primaryArtist == "Неизвестный артист")
+        val resolvedPrimary = if (shouldApplyCanonical) {
             TelegramMetadataCleaner.extractPrimaryArtist(canonicalArtist!!)
         } else {
             null
@@ -278,7 +317,6 @@ class StatsDatabaseHelper(context: Context) : SQLiteOpenHelper(
         val values = ContentValues().apply {
             put("genre", genre)
             if (!coverUrl.isNullOrBlank()) {
-                // Replace low-res local file:// thumbnails with crisp remote HD artwork
                 put("cover_url", coverUrl)
             }
             if (!artistImageUrl.isNullOrBlank()) {
@@ -290,7 +328,7 @@ class StatsDatabaseHelper(context: Context) : SQLiteOpenHelper(
             if (bpm != null) {
                 put("bpm", bpm)
             }
-            if (shouldResolveUnknown && resolvedPrimary != null) {
+            if (shouldApplyCanonical && resolvedPrimary != null) {
                 put("primary_artist", resolvedPrimary)
                 put("artists_display", canonicalArtist)
                 if (!canonicalTitle.isNullOrBlank()) {
@@ -301,17 +339,70 @@ class StatsDatabaseHelper(context: Context) : SQLiteOpenHelper(
         db.update(
             TABLE_EVENTS,
             values,
-            "LOWER(primary_artist) = LOWER(?) AND LOWER(title) = LOWER(?)",
+            "manual_override = 0 AND LOWER(primary_artist) = LOWER(?) AND LOWER(title) = LOWER(?)",
             arrayOf(primaryArtist, title)
         )
 
         val fallbackImg = artistImageUrl?.takeIf { it.startsWith("http", ignoreCase = true) }
         if (coverUrl.isNullOrBlank() && fallbackImg != null) {
             db.execSQL(
-                "UPDATE $TABLE_EVENTS SET cover_url = ? WHERE (cover_url IS NULL OR cover_url LIKE 'file:%') AND LOWER(primary_artist) = LOWER(?) AND LOWER(title) = LOWER(?)",
+                "UPDATE $TABLE_EVENTS SET cover_url = ? WHERE manual_override = 0 AND (cover_url IS NULL OR cover_url LIKE 'file:%') AND LOWER(primary_artist) = LOWER(?) AND LOWER(title) = LOWER(?)",
                 arrayOf(fallbackImg, resolvedPrimary ?: primaryArtist, canonicalTitle ?: title)
             )
         }
+    }
+
+    fun applyManualTrackOverride(
+        oldPrimaryArtist: String,
+        oldTitle: String,
+        newArtist: String,
+        newTitle: String,
+        newGenre: String,
+        newReleaseYear: Int?,
+        coverUrl: String? = null,
+        artistImageUrl: String? = null,
+        bpm: Int? = null
+    ) {
+        val db = writableDatabase
+        val cleanArtist = newArtist.trim()
+        val cleanTitle = newTitle.trim()
+        val newPrimary = TelegramMetadataCleaner.extractPrimaryArtist(cleanArtist)
+        val values = ContentValues().apply {
+            put("primary_artist", newPrimary)
+            put("artists_display", cleanArtist)
+            put("title", cleanTitle)
+            put("genre", newGenre.trim().ifBlank { GenreMapper.DEFAULT_TG_GENRE })
+            if (newReleaseYear != null && newReleaseYear in 1900..2035) {
+                put("release_year", newReleaseYear)
+            } else {
+                putNull("release_year")
+            }
+            if (!coverUrl.isNullOrBlank()) put("cover_url", coverUrl)
+            if (!artistImageUrl.isNullOrBlank()) put("artist_image_url", artistImageUrl)
+            if (bpm != null) put("bpm", bpm)
+            put("manual_override", 1)
+        }
+        db.update(
+            TABLE_EVENTS,
+            values,
+            "(LOWER(primary_artist) = LOWER(?) OR LOWER(artists_display) = LOWER(?)) AND LOWER(title) = LOWER(?)",
+            arrayOf(oldPrimaryArtist, oldPrimaryArtist, oldTitle)
+        )
+        val lookupKey = "${newPrimary.lowercase()}::${cleanTitle.lowercase()}"
+        putCachedEnrichment(
+            EnrichmentRecord(
+                lookupKey = lookupKey,
+                canonicalArtist = cleanArtist,
+                canonicalTitle = cleanTitle,
+                genre = newGenre.trim().ifBlank { GenreMapper.DEFAULT_TG_GENRE },
+                coverUrl = coverUrl,
+                artistImageUrl = artistImageUrl,
+                releaseYear = newReleaseYear?.takeIf { it in 1900..2035 },
+                bpm = bpm,
+                isVerified = true,
+                updatedAt = System.currentTimeMillis()
+            )
+        )
     }
 
     fun getAllEvents(limit: Int? = null): List<ListeningEvent> {
@@ -373,12 +464,13 @@ class StatsDatabaseHelper(context: Context) : SQLiteOpenHelper(
         val sql = """
             SELECT DISTINCT primary_artist, title
             FROM $TABLE_EVENTS
-            WHERE primary_artist = 'Неизвестный артист'
-               OR cover_url IS NULL
-               OR cover_url LIKE 'file:%'
-               OR artist_image_url IS NULL
-               OR release_year IS NULL
-               OR genre = ?
+            WHERE manual_override = 0
+              AND (primary_artist = 'Неизвестный артист'
+                OR cover_url IS NULL
+                OR cover_url LIKE 'file:%'
+                OR artist_image_url IS NULL
+                OR release_year IS NULL
+                OR genre = ?)
             ORDER BY played_at DESC
             LIMIT ?
         """.trimIndent()
@@ -390,11 +482,12 @@ class StatsDatabaseHelper(context: Context) : SQLiteOpenHelper(
         return result
     }
 
-    fun getAllDistinctTracks(maxItems: Int = 120): List<Pair<String, String>> {
+    fun getAllDistinctTracks(maxItems: Int = 250): List<Pair<String, String>> {
         val result = mutableListOf<Pair<String, String>>()
         val sql = """
             SELECT DISTINCT primary_artist, title
             FROM $TABLE_EVENTS
+            WHERE manual_override = 0
             ORDER BY played_at DESC
             LIMIT ?
         """.trimIndent()
@@ -438,6 +531,7 @@ class StatsDatabaseHelper(context: Context) : SQLiteOpenHelper(
             if (!cursor.moveToFirst()) return null
             val ryIdx = cursor.getColumnIndexOrThrow("release_year")
             val bpmIdx = cursor.getColumnIndexOrThrow("bpm")
+            val verIdx = cursor.getColumnIndex("is_verified")
             return EnrichmentRecord(
                 lookupKey = cursor.getString(cursor.getColumnIndexOrThrow("lookup_key")),
                 canonicalArtist = cursor.getString(cursor.getColumnIndexOrThrow("canonical_artist")),
@@ -447,6 +541,7 @@ class StatsDatabaseHelper(context: Context) : SQLiteOpenHelper(
                 artistImageUrl = cursor.getString(cursor.getColumnIndexOrThrow("artist_image_url")),
                 releaseYear = if (!cursor.isNull(ryIdx)) cursor.getInt(ryIdx) else null,
                 bpm = if (!cursor.isNull(bpmIdx)) cursor.getInt(bpmIdx) else null,
+                isVerified = verIdx >= 0 && cursor.getInt(verIdx) == 1,
                 updatedAt = cursor.getLong(cursor.getColumnIndexOrThrow("updated_at"))
             )
         }
@@ -462,9 +557,46 @@ class StatsDatabaseHelper(context: Context) : SQLiteOpenHelper(
             put("artist_image_url", record.artistImageUrl)
             if (record.releaseYear != null) put("release_year", record.releaseYear) else putNull("release_year")
             if (record.bpm != null) put("bpm", record.bpm) else putNull("bpm")
+            put("is_verified", if (record.isVerified) 1 else 0)
             put("updated_at", record.updatedAt)
         }
         writableDatabase.insertWithOnConflict(TABLE_CACHE, null, values, SQLiteDatabase.CONFLICT_REPLACE)
+    }
+
+    fun getCachedLyrics(lookupKey: String): LyricsRecord? {
+        readableDatabase.query(
+            TABLE_LYRICS,
+            null,
+            "lookup_key = ?",
+            arrayOf(lookupKey),
+            null,
+            null,
+            null
+        ).use { cursor ->
+            if (!cursor.moveToFirst()) return null
+            return LyricsRecord(
+                lookupKey = cursor.getString(cursor.getColumnIndexOrThrow("lookup_key")),
+                trackName = cursor.getString(cursor.getColumnIndexOrThrow("track_name")),
+                artistName = cursor.getString(cursor.getColumnIndexOrThrow("artist_name")),
+                syncedLrc = cursor.getString(cursor.getColumnIndexOrThrow("synced_lrc")),
+                plainLyrics = cursor.getString(cursor.getColumnIndexOrThrow("plain_lyrics")),
+                isInstrumental = cursor.getInt(cursor.getColumnIndexOrThrow("is_instrumental")) == 1,
+                updatedAt = cursor.getLong(cursor.getColumnIndexOrThrow("updated_at"))
+            )
+        }
+    }
+
+    fun putCachedLyrics(record: LyricsRecord) {
+        val values = ContentValues().apply {
+            put("lookup_key", record.lookupKey)
+            put("track_name", record.trackName)
+            put("artist_name", record.artistName)
+            put("synced_lrc", record.syncedLrc)
+            put("plain_lyrics", record.plainLyrics)
+            put("is_instrumental", if (record.isInstrumental) 1 else 0)
+            put("updated_at", record.updatedAt)
+        }
+        writableDatabase.insertWithOnConflict(TABLE_LYRICS, null, values, SQLiteDatabase.CONFLICT_REPLACE)
     }
 
     fun deleteDemoEvents(): Int {
@@ -474,12 +606,14 @@ class StatsDatabaseHelper(context: Context) : SQLiteOpenHelper(
     fun deleteAllEvents() {
         writableDatabase.delete(TABLE_EVENTS, null, null)
         writableDatabase.delete(TABLE_CACHE, null, null)
+        runCatching { writableDatabase.delete(TABLE_LYRICS, null, null) }
     }
 
     companion object {
         private const val DB_NAME = "tg_wave_stats.db"
-        private const val DB_VERSION = 3
+        private const val DB_VERSION = 4
         private const val TABLE_EVENTS = "listening_events"
         private const val TABLE_CACHE = "enrichment_cache"
+        private const val TABLE_LYRICS = "lyrics_cache"
     }
 }

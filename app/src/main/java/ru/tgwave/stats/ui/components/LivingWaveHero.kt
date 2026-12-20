@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -21,6 +22,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
@@ -73,6 +75,8 @@ fun YandexWaveHero(
     onOpenArtist: (String) -> Unit,
     onOpenGenre: (String) -> Unit,
     onOpenTrack: (String, String) -> Unit,
+    onOpenLiveTrack: () -> Unit = {},
+    onOpenLiveLyrics: () -> Unit = {},
     onOpenWrapped: () -> Unit,
     onOpenNotificationSettings: () -> Unit,
     onOpenSettings: () -> Unit,
@@ -159,6 +163,8 @@ fun YandexWaveHero(
                 onOpenArtist = onOpenArtist,
                 onOpenGenre = onOpenGenre,
                 onOpenTrack = onOpenTrack,
+                onOpenLiveTrack = onOpenLiveTrack,
+                onOpenLiveLyrics = onOpenLiveLyrics,
                 onOpenNotificationSettings = onOpenNotificationSettings
             )
         }
@@ -313,6 +319,8 @@ private fun HeroShowcaseCard(
     onOpenArtist: (String) -> Unit,
     onOpenGenre: (String) -> Unit,
     onOpenTrack: (String, String) -> Unit,
+    onOpenLiveTrack: () -> Unit,
+    onOpenLiveLyrics: () -> Unit,
     onOpenNotificationSettings: () -> Unit
 ) {
     val isPlaying = liveNowPlaying?.isPlaying == true
@@ -346,7 +354,9 @@ private fun HeroShowcaseCard(
             shape = cardShape
         )
     val clickMod = if (shownTitle != null && shownArtist != null) {
-        baseModifier.clickable { onOpenTrack(shownArtist, shownTitle) }
+        baseModifier.clickable {
+            if (liveNowPlaying != null) onOpenLiveTrack() else onOpenTrack(shownArtist, shownTitle)
+        }
     } else {
         baseModifier
     }
@@ -449,7 +459,8 @@ private fun HeroShowcaseCard(
                 lastPlayedEvent = lastPlayedEvent,
                 shownArtist = shownArtist,
                 primaryGlow = primaryGlow,
-                onOpenArtist = onOpenArtist
+                onOpenArtist = onOpenArtist,
+                onOpenLiveLyrics = onOpenLiveLyrics
             )
         } else {
             HeroEmptyPlaceholder()
@@ -843,7 +854,8 @@ private fun HeroCardFooter(
     lastPlayedEvent: ListeningEvent?,
     shownArtist: String,
     primaryGlow: Color,
-    onOpenArtist: (String) -> Unit
+    onOpenArtist: (String) -> Unit,
+    onOpenLiveLyrics: () -> Unit
 ) {
     if (cassetteMode) {
         Row(
@@ -866,14 +878,58 @@ private fun HeroCardFooter(
                     }
                     .padding(vertical = 2.dp)
             )
+            if (liveNowPlaying != null) {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(Color.White.copy(alpha = 0.14f))
+                        .clickable { onOpenLiveLyrics() }
+                        .padding(horizontal = 10.dp, vertical = 4.dp)
+                ) {
+                    Text(
+                        text = "Текст",
+                        color = Color.White,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+                Spacer(modifier = Modifier.width(8.dp))
+            }
             Text(
-                text = "Подробнее о треке ›",
+                text = "Подробнее ›",
                 color = primaryGlow,
                 fontSize = 11.sp,
                 fontWeight = FontWeight.Bold
             )
         }
-    } else if (liveNowPlaying == null && lastPlayedEvent != null) {
+    } else if (liveNowPlaying != null) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(50))
+                    .background(Color.White.copy(alpha = 0.12f))
+                    .clickable { onOpenLiveLyrics() }
+                    .padding(horizontal = 12.dp, vertical = 5.dp)
+            ) {
+                Text(
+                    text = "Текст песни",
+                    color = Color.White,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+            Text(
+                text = "Открыть эфир ›",
+                color = primaryGlow,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Bold
+            )
+        }
+    } else if (lastPlayedEvent != null) {
         val sec = (lastPlayedEvent.listenedMs / 1000L).coerceAtLeast(1L)
         Row(
             modifier = Modifier.fillMaxWidth(),

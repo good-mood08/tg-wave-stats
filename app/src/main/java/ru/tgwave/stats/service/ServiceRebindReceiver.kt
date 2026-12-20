@@ -8,8 +8,13 @@ class ServiceRebindReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context?, intent: Intent?) {
         val ctx = context ?: return
         val action = intent?.action ?: return
-        if (action == Intent.ACTION_MY_PACKAGE_REPLACED || action == Intent.ACTION_BOOT_COMPLETED) {
+        if (action == Intent.ACTION_MY_PACKAGE_REPLACED ||
+            action == Intent.ACTION_BOOT_COMPLETED ||
+            action == Intent.ACTION_LOCKED_BOOT_COMPLETED
+        ) {
             TelegramMediaListenerService.ensureServiceBound(ctx, forceToggle = true)
+            BackgroundJobs.scheduleWatchdog(ctx)
+            BackgroundJobs.scheduleOfflineSync(ctx)
         }
     }
 }

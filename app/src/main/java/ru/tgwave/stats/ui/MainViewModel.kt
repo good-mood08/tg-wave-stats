@@ -5,13 +5,18 @@ import android.content.Context
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import ru.tgwave.stats.data.AiResolvedTrack
+import ru.tgwave.stats.data.AiSettings
+import ru.tgwave.stats.data.LyricsSearchHit
 import ru.tgwave.stats.data.StatsRepository
+import ru.tgwave.stats.data.TrackLyrics
 import ru.tgwave.stats.domain.ArtistDetailReport
 import ru.tgwave.stats.domain.GenreDetailReport
 import ru.tgwave.stats.domain.ListeningEvent
@@ -43,14 +48,26 @@ enum class ChartSection {
 sealed interface DetailScreenState {
     data class Artist(val report: ArtistDetailReport, val periodLabel: String) : DetailScreenState
     data class Genre(val report: GenreDetailReport, val periodLabel: String) : DetailScreenState
-    data class Track(val report: TrackDetailReport, val periodLabel: String) : DetailScreenState
+    data class Track(val report: TrackDetailReport, val periodLabel: String, val followLive: Boolean = false) : DetailScreenState
 }
 
 private sealed interface DetailRoute {
     data class Artist(val name: String) : DetailRoute
     data class Genre(val name: String) : DetailRoute
-    data class Track(val artist: String, val title: String) : DetailRoute
+    data class Track(val artist: String, val title: String, val followLive: Boolean = false) : DetailRoute
 }
+
+data class LyricsUiState(
+    val visible: Boolean = false,
+    val followLive: Boolean = false,
+    val artist: String = "",
+    val title: String = "",
+    val coverUrl: String? = null,
+    val durationMs: Long = 0L,
+    val lyrics: TrackLyrics? = null,
+    val isLoading: Boolean = false,
+    val errorMessage: String? = null
+)
 
 data class MainUiState(
     val selectedTab: AppTab = AppTab.WAVE,
@@ -74,6 +91,8 @@ data class MainUiState(
     val hasAudioPermission: Boolean = false,
     val installedTelegramClients: List<Pair<String, String>> = emptyList(),
     val fuzzyMatchingEnabled: Boolean = true,
+    val aiSettings: AiSettings = AiSettings(),
+    val lyricsUi: LyricsUiState = LyricsUiState(),
     val isBusy: Boolean = false,
     val statusBannerMessage: String? = null,
     val showWrappedStories: Boolean = false
@@ -90,10 +109,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _detailRoutes = MutableStateFlow<List<DetailRoute>>(emptyList())
     private val _selectedCalendarDate = MutableStateFlow<LocalDate?>(null)
     private val _showWrapped = MutableStateFlow(false)
+    private val _lyricsUi = MutableStateFlow(LyricsUiState())
     private val _isBusy = MutableStateFlow(false)
     private val _statusMsg = MutableStateFlow<String?>(null)
 
-    private val _uiState = MutableStateFlow(MainUiState())
+    private var lyricsFetchJob: Job? = null
+
+    private val _uiState = MutableStateFlow(MainUiState(aiSettings = repository.aiSettings.value))
     val uiState: StateFlow<MainUiState> = _uiState.asStateFlow()
 
     val liveNowPlaying: StateFlow<LiveNowPlaying?> = repository.liveNowPlaying
@@ -125,7 +147,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         )
                         is DetailRoute.Track -> DetailScreenState.Track(
                             report = repository.loadTrackDetail(topRoute.artist, topRoute.title, filter),
-                            periodLabel = rep.periodLabel
+                            periodLabel = rep.periodLabel,
+                            followLive = topRoute.followLive
                         )
                         null -> null
                     }
@@ -145,6 +168,42 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
         viewModelScope.launch {
+            repository.liveNowPlaying.collect { live ->
+                if (live == null) return@collect
+                // Auto-switch TrackDetailScreen when opened in followLive mode
+                val routes = _detailRoutes.value
+                val top = routes.lastOrNull()
+                if (top is DetailRoute.Track && top.followLive) {
+                    val changed = !top.title.equals(live.title, ignoreCase = true) ||
+                        !top.artist.equals(live.artist, ignoreCase = true)
+                    if (changed) {
+                        _detailRoutes.value = routes.dropLast(1) + DetailRoute.Track(
+                            artist = live.artist,
+                            title = live.title,
+                            followLive = true
+                        )
+                    }
+                }
+                // Auto-switch KaraokeLyricsOverlay when opened in followLive mode
+                val curLyrics = _lyricsUi.value
+                if (curLyrics.visible && curLyrics.followLive) {
+                    val changed = !curLyrics.title.equals(live.title, ignoreCase = true) ||
+                        !curLyrics.artist.equals(live.artist, ignoreCase = true)
+                    if (changed) {
+                        openLyrics(
+                            artist = live.artist,
+                            title = live.title,
+                            coverUrl = live.coverUrl ?: live.artistImageUrl,
+                            durationMs = live.durationMs,
+                            followLive = true
+                        )
+                    } else if (curLyrics.coverUrl.isNullOrBlank() && !live.coverUrl.isNullOrBlank()) {
+                        _lyricsUi.value = curLyrics.copy(coverUrl = live.coverUrl)
+                    }
+                }
+            }
+        }
+        viewModelScope.launch {
             _selectedCalendarDate.collect { date ->
                 val events = if (date != null) {
                     withContext(Dispatchers.IO) { repository.loadEventsForDate(date) }
@@ -158,6 +217,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
         viewModelScope.launch {
+            _lyricsUi.collect { l ->
+                _uiState.value = _uiState.value.copy(lyricsUi = l)
+            }
+        }
+        viewModelScope.launch {
+            repository.aiSettings.collect { ai ->
+                _uiState.value = _uiState.value.copy(aiSettings = ai)
+            }
+        }
+        viewModelScope.launch {
             combine(_isBusy, _statusMsg) { busy, msg -> busy to msg }
                 .collect { (busy, msg) ->
                     _uiState.value = _uiState.value.copy(
@@ -165,6 +234,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         statusBannerMessage = msg
                     )
                 }
+        }
+    }
+
+    fun onAppForegroundChanged(inForeground: Boolean) {
+        TelegramMediaListenerService.setUiObserving(inForeground)
+        if (inForeground) {
+            repository.notifyUiResumed()
+            refreshPermissions()
         }
     }
 
@@ -198,12 +275,147 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _detailRoutes.value = _detailRoutes.value + DetailRoute.Genre(genreName.trim())
     }
 
-    fun openTrack(artistName: String, title: String) {
+    fun openTrack(artistName: String, title: String, followLive: Boolean = false) {
         if (title.isBlank()) return
         _detailRoutes.value = _detailRoutes.value + DetailRoute.Track(
             artist = artistName.trim(),
-            title = title.trim()
+            title = title.trim(),
+            followLive = followLive
         )
+    }
+
+    fun openLiveTrack() {
+        val live = repository.liveNowPlaying.value ?: return
+        openTrack(live.artist, live.title, followLive = true)
+    }
+
+    fun openLiveLyrics() {
+        val live = repository.liveNowPlaying.value ?: return
+        openLyrics(
+            artist = live.artist,
+            title = live.title,
+            coverUrl = live.coverUrl ?: live.artistImageUrl,
+            durationMs = live.durationMs,
+            followLive = true
+        )
+    }
+
+    fun openLyrics(
+        artist: String,
+        title: String,
+        coverUrl: String?,
+        durationMs: Long = 0L,
+        followLive: Boolean = false,
+        forceRefresh: Boolean = false
+    ) {
+        if (title.isBlank()) return
+        lyricsFetchJob?.cancel()
+        _lyricsUi.value = LyricsUiState(
+            visible = true,
+            followLive = followLive,
+            artist = artist.trim(),
+            title = title.trim(),
+            coverUrl = coverUrl,
+            durationMs = durationMs,
+            lyrics = null,
+            isLoading = true,
+            errorMessage = null
+        )
+        lyricsFetchJob = viewModelScope.launch {
+            val loaded = runCatching {
+                repository.getLyrics(
+                    artist = artist.trim(),
+                    title = title.trim(),
+                    durationMs = durationMs,
+                    forceRefresh = forceRefresh
+                )
+            }.getOrNull()
+            val cur = _lyricsUi.value
+            if (cur.visible && cur.artist.equals(artist.trim(), true) && cur.title.equals(title.trim(), true)) {
+                _lyricsUi.value = cur.copy(
+                    lyrics = loaded,
+                    isLoading = false,
+                    errorMessage = if (loaded == null) "Текст не найден" else null
+                )
+            }
+        }
+    }
+
+    fun retryLyrics() {
+        val cur = _lyricsUi.value
+        if (!cur.visible) return
+        openLyrics(
+            artist = cur.artist,
+            title = cur.title,
+            coverUrl = cur.coverUrl,
+            durationMs = cur.durationMs,
+            followLive = cur.followLive,
+            forceRefresh = true
+        )
+    }
+
+    fun closeLyrics() {
+        lyricsFetchJob?.cancel()
+        _lyricsUi.value = LyricsUiState(visible = false)
+    }
+
+    fun seekPlayback(positionMs: Long) {
+        TelegramMediaListenerService.seekCurrentPlayback(positionMs)
+    }
+
+    fun updateAiSettings(settings: AiSettings) {
+        repository.updateAiSettings(settings)
+    }
+
+    suspend fun searchTrackByLyrics(snippet: String): List<LyricsSearchHit> {
+        return repository.searchLyricsBySnippet(snippet)
+    }
+
+    suspend fun identifyTrackWithAi(
+        rawArtist: String,
+        rawTitle: String,
+        lyricsSnippet: String? = null
+    ): AiResolvedTrack? {
+        return repository.identifyTrackWithAi(rawArtist, rawTitle, lyricsSnippet)
+    }
+
+    fun saveManualTrackEdit(
+        oldPrimaryArtist: String,
+        oldTitle: String,
+        newArtist: String,
+        newTitle: String,
+        newGenre: String,
+        newReleaseYear: Int?,
+        fetchCatalogArtwork: Boolean = true
+    ) {
+        if (newArtist.isBlank() || newTitle.isBlank()) return
+        viewModelScope.launch {
+            _isBusy.value = true
+            _statusMsg.value = "Сохраняем уточнённые данные трека…"
+            withContext(Dispatchers.IO) {
+                repository.applyManualTrackOverride(
+                    oldPrimaryArtist = oldPrimaryArtist,
+                    oldTitle = oldTitle,
+                    newArtist = newArtist,
+                    newTitle = newTitle,
+                    newGenre = newGenre,
+                    newReleaseYear = newReleaseYear,
+                    fetchCatalogArtwork = fetchCatalogArtwork
+                )
+            }
+            // Update top route so the open TrackDetailScreen immediately shows the edited track
+            val routes = _detailRoutes.value
+            val top = routes.lastOrNull()
+            if (top is DetailRoute.Track) {
+                _detailRoutes.value = routes.dropLast(1) + DetailRoute.Track(
+                    artist = newArtist.trim(),
+                    title = newTitle.trim(),
+                    followLive = top.followLive
+                )
+            }
+            _isBusy.value = false
+            _statusMsg.value = "Сохранено и защищено от перезаписи!"
+        }
     }
 
     fun openDateEvents(dateIso: String) {
@@ -286,7 +498,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (_isBusy.value) return
         viewModelScope.launch {
             _isBusy.value = true
-            _statusMsg.value = "Подтягиваем HD-обложки, жанры и годы выпуска..."
+            _statusMsg.value = "Перепроверяем названия, годы, жанры и обложки..."
             val updated = withContext(Dispatchers.IO) { repository.refreshAllEnrichments(force = true) }
             _isBusy.value = false
             _statusMsg.value = "Обновлено треков: $updated"

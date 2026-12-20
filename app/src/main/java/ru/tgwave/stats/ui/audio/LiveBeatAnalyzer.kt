@@ -48,7 +48,21 @@ class BeatFrame(
     val peaks: FloatArray,
     val isLiveAudioFft: Boolean,
     val effectiveBpm: Int
-)
+) {
+    companion object {
+        val IDLE = BeatFrame(
+            kick = 0f,
+            snare = 0f,
+            bass = 0f,
+            mid = 0f,
+            level = 0f,
+            bands = FloatArray(12),
+            peaks = FloatArray(12),
+            isLiveAudioFft = false,
+            effectiveBpm = 120
+        )
+    }
+}
 
 private class LiveAudioTelemetry {
     private val lock = Any()
@@ -213,44 +227,48 @@ fun rememberLiveBeatFrame(
     positionMs: Long,
     trackBpm: Int?,
     hasAudioPermission: Boolean,
-    trackKey: String? = null
+    trackKey: String? = null,
+    enabled: Boolean = true
 ): BeatFrame {
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var isUiStarted by remember {
+        mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))
+    }
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_START, Lifecycle.Event.ON_RESUME -> isUiStarted = true
+                Lifecycle.Event.ON_STOP, Lifecycle.Event.ON_DESTROY -> isUiStarted = false
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    val active = isPlaying && enabled && isUiStarted
     val targetBpm = (trackBpm ?: 120).coerceIn(55, 210)
     val initialPeriodMs = (60_000f / targetBpm.toFloat()).coerceIn(340f, 840f)
     val telemetry = remember { LiveAudioTelemetry() }
-    val outputLatencyMs = remember(context, isPlaying, hasAudioPermission, trackKey) {
-        detectOutputLatencyMs(context)
+    val outputLatencyMs = remember(context, active, hasAudioPermission, trackKey) {
+        if (active) detectOutputLatencyMs(context) else 35f
     }
 
-    var frame by remember {
-        mutableStateOf(
-            BeatFrame(
-                kick = 0f,
-                snare = 0f,
-                bass = 0f,
-                mid = 0f,
-                level = 0f,
-                bands = FloatArray(12),
-                peaks = FloatArray(12),
-                isLiveAudioFft = false,
-                effectiveBpm = targetBpm
-            )
-        )
-    }
+    var frame by remember { mutableStateOf(BeatFrame.IDLE) }
 
     // Synchronize smooth local clock to incoming 500ms MediaSession position updates (for BPM fallback)
     var anchorPositionMs by remember { mutableLongStateOf(positionMs) }
     var anchorElapsedMs by remember { mutableLongStateOf(SystemClock.elapsedRealtime()) }
-    LaunchedEffect(positionMs, isPlaying, trackKey) {
+    LaunchedEffect(positionMs, active, trackKey) {
         anchorPositionMs = positionMs
         anchorElapsedMs = SystemClock.elapsedRealtime()
     }
 
     // Mode A: 50Hz (20ms hop) Visualizer(0).getFft() + Autocorrelation Tempo + Comb Phase-Lock (PLL)
-    LaunchedEffect(isPlaying, hasAudioPermission, trackKey, trackBpm) {
+    LaunchedEffect(active, hasAudioPermission, trackKey, trackBpm) {
         telemetry.reset(initialPeriodMs)
-        if (!isPlaying || !hasAudioPermission) return@LaunchedEffect
+        if (!active || !hasAudioPermission) return@LaunchedEffect
 
         withContext(Dispatchers.Default) {
             var visualizer: Visualizer? = null
@@ -590,40 +608,10 @@ fun rememberLiveBeatFrame(
         }
     }
 
-    // Mode B: Smooth 60/120fps Phase-Locked Loop render loop
-    LaunchedEffect(isPlaying, targetBpm, hasAudioPermission, trackKey) {
-        if (!isPlaying) {
-            var currentKick = frame.kick
-            var currentSnare = frame.snare
-            var currentBass = frame.bass
-            var currentMid = frame.mid
-            var currentLevel = frame.level
-            val currentBands = frame.bands.copyOf()
-            val currentPeaks = frame.peaks.copyOf()
-            repeat(20) {
-                withFrameNanos {
-                    currentKick *= 0.78f
-                    currentSnare *= 0.78f
-                    currentBass *= 0.78f
-                    currentMid *= 0.78f
-                    currentLevel *= 0.78f
-                    for (i in 0 until 12) {
-                        currentBands[i] *= 0.76f
-                        currentPeaks[i] *= 0.84f
-                    }
-                    frame = BeatFrame(
-                        kick = if (currentKick < 0.01f) 0f else currentKick,
-                        snare = if (currentSnare < 0.01f) 0f else currentSnare,
-                        bass = if (currentBass < 0.01f) 0f else currentBass,
-                        mid = if (currentMid < 0.01f) 0f else currentMid,
-                        level = if (currentLevel < 0.01f) 0f else currentLevel,
-                        bands = currentBands.copyOf(),
-                        peaks = currentPeaks.copyOf(),
-                        isLiveAudioFft = false,
-                        effectiveBpm = targetBpm
-                    )
-                }
-            }
+    // Mode B: Smooth 60/120fps Phase-Locked Loop render loop (strictly gated on active && UI started)
+    LaunchedEffect(active, targetBpm, hasAudioPermission, trackKey) {
+        if (!active) {
+            frame = BeatFrame.IDLE
             return@LaunchedEffect
         }
 

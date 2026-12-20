@@ -96,6 +96,8 @@ fun WaveHomeScreen(
     onOpenArtist: (String) -> Unit,
     onOpenGenre: (String) -> Unit,
     onOpenTrack: (String, String) -> Unit,
+    onOpenLiveTrack: () -> Unit = {},
+    onOpenLiveLyrics: () -> Unit = {},
     onOpenDate: (String) -> Unit,
     onHeroVisibilityChanged: (Boolean) -> Unit = {}
 ) {
@@ -151,6 +153,8 @@ fun WaveHomeScreen(
                     onOpenArtist = onOpenArtist,
                     onOpenGenre = onOpenGenre,
                     onOpenTrack = onOpenTrack,
+                    onOpenLiveTrack = onOpenLiveTrack,
+                    onOpenLiveLyrics = onOpenLiveLyrics,
                     onOpenWrapped = onOpenWrapped,
                     onOpenNotificationSettings = onOpenNotificationSettings,
                     onOpenSettings = onOpenSettings
