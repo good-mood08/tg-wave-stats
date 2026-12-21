@@ -1,5 +1,11 @@
 package ru.tgwave.stats.ui.components
 
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -24,6 +30,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.State
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -34,6 +42,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.DrawScope
@@ -46,6 +55,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.sin
 import ru.tgwave.stats.R
 import ru.tgwave.stats.domain.ArtistStat
 import ru.tgwave.stats.domain.DecadeStat
@@ -94,37 +106,84 @@ private fun DrawScope.drawFlowingWaveRibbons(color: Color, secondaryColor: Color
     }
 }
 
-private fun DrawScope.drawGroovedVinylDisc(center: Offset, radius: Float, labelColor: Color) {
+@Composable
+fun rememberVinylSpinState(
+    spinning: Boolean,
+    durationMs: Int = 9500
+): State<Float> {
+    if (!spinning) {
+        return remember { mutableFloatStateOf(0f) }
+    }
+    val infinite = rememberInfiniteTransition(label = "vinylSpin")
+    return infinite.animateFloat(
+        initialValue = 0f,
+        targetValue = 360f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = durationMs, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "vinylAngle"
+    )
+}
+
+fun DrawScope.drawGroovedVinylDisc(
+    center: Offset,
+    radius: Float,
+    labelColor: Color,
+    rotationDeg: Float = 0f
+) {
     // Base dark vinyl body
     drawCircle(
         brush = Brush.radialGradient(
-            colors = listOf(Color(0xFF1F1F28), Color(0xFF0A0A0E), Color(0xFF171720)),
+            colors = listOf(Color(0xFF23232E), Color(0xFF0A0A0E), Color(0xFF191922)),
             center = center,
             radius = radius
         ),
         radius = radius,
         center = center
     )
-    // Specular diagonal vinyl sheen
+    // Twin rotating specular sheen wedges so spinning is unmistakably visible
+    val sheenTopLeft = Offset(center.x - radius * 0.84f, center.y - radius * 0.84f)
+    val sheenSize = Size(radius * 1.68f, radius * 1.68f)
     drawArc(
-        color = Color.White.copy(alpha = 0.10f),
-        startAngle = -55f,
-        sweepAngle = 52f,
+        color = Color.White.copy(alpha = 0.14f),
+        startAngle = -55f + rotationDeg,
+        sweepAngle = 48f,
         useCenter = false,
-        topLeft = Offset(center.x - radius * 0.84f, center.y - radius * 0.84f),
-        size = Size(radius * 1.68f, radius * 1.68f),
+        topLeft = sheenTopLeft,
+        size = sheenSize,
         style = Stroke(width = radius * 0.18f, cap = StrokeCap.Round)
+    )
+    drawArc(
+        color = Color.White.copy(alpha = 0.08f),
+        startAngle = 125f + rotationDeg,
+        sweepAngle = 48f,
+        useCenter = false,
+        topLeft = sheenTopLeft,
+        size = sheenSize,
+        style = Stroke(width = radius * 0.15f, cap = StrokeCap.Round)
     )
     // Concentric micro-grooves
     for (i in 1..4) {
         val gr = radius * (0.46f + i * 0.115f)
         drawCircle(
-            color = Color.White.copy(alpha = if (i % 2 == 0) 0.11f else 0.05f),
+            color = Color.White.copy(alpha = if (i % 2 == 0) 0.12f else 0.05f),
             radius = gr,
             center = center,
             style = Stroke(width = 0.75.dp.toPx())
         )
     }
+    // Outer rotating groove glint arc
+    val glintR = radius * 0.76f
+    drawArc(
+        color = labelColor.copy(alpha = 0.28f),
+        startAngle = -15f + rotationDeg * 1.0f,
+        sweepAngle = 38f,
+        useCenter = false,
+        topLeft = Offset(center.x - glintR, center.y - glintR),
+        size = Size(glintR * 2f, glintR * 2f),
+        style = Stroke(width = 1.2.dp.toPx(), cap = StrokeCap.Round)
+    )
     // Outer rim ring
     drawCircle(
         color = Color.White.copy(alpha = 0.18f),
@@ -132,25 +191,61 @@ private fun DrawScope.drawGroovedVinylDisc(center: Offset, radius: Float, labelC
         center = center,
         style = Stroke(width = 0.9.dp.toPx())
     )
-    // Center record label & spindle hole
-    drawCircle(color = labelColor.copy(alpha = 0.92f), radius = radius * 0.34f, center = center)
+    // Center record label with rotating printed detail arcs & catalog dot
+    val labelR = radius * 0.35f
+    drawCircle(color = labelColor.copy(alpha = 0.92f), radius = labelR, center = center)
+    val labelArcR = labelR * 0.72f
+    drawArc(
+        color = Color.Black.copy(alpha = 0.42f),
+        startAngle = 15f + rotationDeg,
+        sweepAngle = 110f,
+        useCenter = false,
+        topLeft = Offset(center.x - labelArcR, center.y - labelArcR),
+        size = Size(labelArcR * 2f, labelArcR * 2f),
+        style = Stroke(width = maxOf(1f, labelR * 0.14f), cap = StrokeCap.Round)
+    )
+    drawArc(
+        color = Color.White.copy(alpha = 0.55f),
+        startAngle = 195f + rotationDeg,
+        sweepAngle = 95f,
+        useCenter = false,
+        topLeft = Offset(center.x - labelArcR, center.y - labelArcR),
+        size = Size(labelArcR * 2f, labelArcR * 2f),
+        style = Stroke(width = maxOf(1f, labelR * 0.11f), cap = StrokeCap.Round)
+    )
+    val dotAngleRad = ((rotationDeg - 35f) * PI / 180.0).toFloat()
+    drawCircle(
+        color = Color(0xFF0E0E13),
+        radius = maxOf(1.2f, labelR * 0.14f),
+        center = Offset(
+            center.x + cos(dotAngleRad) * labelR * 0.62f,
+            center.y + sin(dotAngleRad) * labelR * 0.62f
+        )
+    )
+    // Center spindle hole
     drawCircle(color = Color(0xFF0E0E13), radius = radius * 0.10f, center = center)
 }
 
 @Composable
-private fun SleeveWithPeekingVinyl(
+fun SleeveWithPeekingVinyl(
     imageUrl: String?,
     fallbackTitle: String,
     sleeveSize: Dp,
     vinylPeek: Dp,
     labelColor: Color,
     cornerRadius: Dp = 14.dp,
+    spinning: Boolean = true,
+    spinDurationMs: Int = 9500,
+    directBitmap: android.graphics.Bitmap? = null,
+    onBitmapLoaded: ((ImageBitmap) -> Unit)? = null,
     expandable: Boolean = false,
     expandTitle: String = "",
-    expandSubtitle: String = ""
+    expandSubtitle: String = "",
+    modifier: Modifier = Modifier
 ) {
+    val spinAngle = rememberVinylSpinState(spinning = spinning, durationMs = spinDurationMs)
     Box(
-        modifier = Modifier
+        modifier = modifier
             .width(sleeveSize + vinylPeek)
             .height(sleeveSize),
         contentAlignment = Alignment.CenterStart
@@ -163,13 +258,16 @@ private fun SleeveWithPeekingVinyl(
             drawGroovedVinylDisc(
                 center = Offset(size.width / 2f, size.height / 2f),
                 radius = size.minDimension / 2f,
-                labelColor = labelColor
+                labelColor = labelColor,
+                rotationDeg = spinAngle.value
             )
         }
         ArtworkImage(
             imageUrl = imageUrl,
+            directBitmap = directBitmap,
             fallbackTitle = fallbackTitle,
             cornerRadius = cornerRadius,
+            onBitmapLoaded = onBitmapLoaded,
             expandable = expandable,
             expandTitle = expandTitle,
             expandSubtitle = expandSubtitle,

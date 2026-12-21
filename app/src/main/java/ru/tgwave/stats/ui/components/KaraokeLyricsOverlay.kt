@@ -8,6 +8,7 @@ import android.net.Uri
 import android.os.SystemClock
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloat
@@ -97,6 +98,8 @@ import ru.tgwave.stats.domain.LiveNowPlaying
 import ru.tgwave.stats.ui.audio.BeatFrame
 import ru.tgwave.stats.ui.theme.YandexColors
 import java.net.URLEncoder
+import kotlin.math.PI
+import kotlin.math.sin
 
 @Composable
 fun KaraokeLyricsOverlay(
@@ -183,43 +186,106 @@ fun KaraokeLyricsOverlay(
             )
         }
 
-        // Steady atmospheric reading backdrop with dark top vignette (eliminates eye-straining top flicker)
+        // Slowly undulating silk sound-wave ribbons + rotating translucent vinyl turntable (no top strobe)
+        val bgVinylSpin = rememberVinylSpinState(spinning = isPlaying, durationMs = 14_000)
+        val bgWaveTransition = rememberInfiniteTransition(label = "karaokeSilkWaves")
+        val bgWavePhase = bgWaveTransition.animateFloat(
+            initialValue = 0f,
+            targetValue = (2.0 * PI).toFloat(),
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 14_000, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart
+            ),
+            label = "wavePhase"
+        )
         Canvas(modifier = Modifier.fillMaxSize()) {
+            val w = size.width
+            val h = size.height
+            val phase = bgWavePhase.value
+
             drawRect(
                 brush = Brush.verticalGradient(
                     colorStops = arrayOf(
-                        0.0f to Color(0xE008080D),
-                        0.28f to secondaryColor.copy(alpha = 0.62f),
-                        0.68f to secondaryColor.copy(alpha = 0.72f),
-                        1.0f to Color(0xF507070B)
+                        0.0f to Color(0xE807070B),
+                        0.26f to secondaryColor.copy(alpha = 0.56f),
+                        0.72f to secondaryColor.copy(alpha = 0.74f),
+                        1.0f to Color(0xF806060A)
                     )
                 )
             )
-            // Soft static ambient glow tucked behind the middle-lower lyrics area
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colors = listOf(
-                        primaryColor.copy(alpha = 0.34f),
-                        Color.Transparent
-                    ),
-                    center = Offset(size.width * 0.50f, size.height * 0.58f),
-                    radius = size.maxDimension * 0.52f
-                )
+
+            // Large subtle rotating vinyl platter peeking from the right side behind the lyrics
+            val platterCenter = Offset(w * 0.94f, h * 0.48f)
+            val platterRadius = w * 0.48f
+            drawGroovedVinylDisc(
+                center = platterCenter,
+                radius = platterRadius,
+                labelColor = primaryColor.copy(alpha = 0.34f),
+                rotationDeg = bgVinylSpin.value
             )
-            // Delicate static contour wave line for editorial texture
-            val wavePath = Path().apply {
-                val yBase = size.height * 0.76f
-                moveTo(0f, yBase)
-                cubicTo(
-                    size.width * 0.30f, yBase - 38.dp.toPx(),
-                    size.width * 0.68f, yBase + 42.dp.toPx(),
-                    size.width, yBase - 14.dp.toPx()
+            // Dark translucent veil over platter so lyric contrast stays razor sharp
+            drawCircle(
+                color = Color(0xAA08080D),
+                radius = platterRadius + 2.dp.toPx(),
+                center = platterCenter
+            )
+
+            // 3 layered undulating silk aurora wave ribbons
+            val ribbonConfigs = listOf(
+                Triple(0.38f, 34f, primaryColor.copy(alpha = 0.16f)),
+                Triple(0.56f, 44f, secondaryColor.copy(alpha = 0.22f)),
+                Triple(0.76f, 28f, YandexColors.Yellow.copy(alpha = 0.08f))
+            )
+            ribbonConfigs.forEachIndexed { idx, (yFrac, ampDp, fillColor) ->
+                val yMid = h * yFrac
+                val amp = ampDp.dp.toPx()
+                val pShift = phase + idx * 1.65f
+                val s1 = sin(pShift.toDouble()).toFloat() * amp
+                val s2 = sin((pShift + 2.1f).toDouble()).toFloat() * amp
+                val s3 = sin((pShift + 4.0f).toDouble()).toFloat() * amp * 0.7f
+                val ridgePath = Path().apply {
+                    moveTo(-w * 0.05f, yMid + s1 * 0.5f)
+                    cubicTo(
+                        w * 0.30f, yMid - s2,
+                        w * 0.68f, yMid + s1,
+                        w * 1.05f, yMid + s3
+                    )
+                }
+                val fillPath = Path().apply {
+                    addPath(ridgePath)
+                    lineTo(w * 1.05f, h)
+                    lineTo(-w * 0.05f, h)
+                    close()
+                }
+                drawPath(
+                    path = fillPath,
+                    brush = Brush.verticalGradient(
+                        colors = listOf(fillColor, Color.Transparent),
+                        startY = yMid - amp,
+                        endY = minOf(h, yMid + h * 0.36f)
+                    )
+                )
+                drawPath(
+                    path = ridgePath,
+                    brush = Brush.horizontalGradient(
+                        listOf(
+                            Color.Transparent,
+                            (if (idx == 2) YandexColors.Yellow else primaryColor).copy(alpha = if (idx == 0) 0.26f else 0.18f),
+                            Color.Transparent
+                        )
+                    ),
+                    style = Stroke(width = 1.3.dp.toPx(), cap = StrokeCap.Round)
                 )
             }
-            drawPath(
-                path = wavePath,
-                color = Color.White.copy(alpha = 0.045f),
-                style = Stroke(width = 1.2.dp.toPx())
+
+            // Steady dark top reading scrim so header never glares
+            drawRect(
+                brush = Brush.verticalGradient(
+                    colorStops = arrayOf(
+                        0.0f to Color(0xDC06060A),
+                        0.18f to Color.Transparent
+                    )
+                )
             )
         }
 
@@ -229,7 +295,7 @@ fun KaraokeLyricsOverlay(
                 .statusBarsPadding()
                 .navigationBarsPadding()
         ) {
-            // Frosted dark-glass header card
+            // Frosted dark-glass header card with spinning peeking vinyl
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -241,14 +307,16 @@ fun KaraokeLyricsOverlay(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                ArtworkImage(
+                SleeveWithPeekingVinyl(
                     imageUrl = coverUrl,
                     directBitmap = directBitmap,
                     fallbackTitle = artist,
-                    cornerRadius = 11.dp,
-                    modifier = Modifier
-                        .size(44.dp)
-                        .border(0.8.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(11.dp))
+                    sleeveSize = 42.dp,
+                    vinylPeek = 13.dp,
+                    labelColor = YandexColors.Yellow,
+                    cornerRadius = 10.dp,
+                    spinning = isPlaying,
+                    spinDurationMs = 8000
                 )
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
@@ -890,23 +958,12 @@ private fun SyncedLyricsList(
                                     )
                                 )
                         )
-                        if (line.wordTimestampsMs != null) {
-                            WordSyncedLyricText(
-                                line = line,
-                                currentPosMs = currentPosMs,
-                                nextLineTimeMs = nextTimeMs,
-                                modifier = itemModifier.weight(1f)
-                            )
-                        } else {
-                            Text(
-                                text = line.text,
-                                color = Color.White,
-                                fontSize = 27.sp,
-                                lineHeight = 34.sp,
-                                fontWeight = FontWeight.Black,
-                                modifier = itemModifier.weight(1f)
-                            )
-                        }
+                        WordSyncedLyricText(
+                            line = line,
+                            currentPosMs = currentPosMs,
+                            nextLineTimeMs = nextTimeMs,
+                            modifier = itemModifier.weight(1f)
+                        )
                     }
                 } else {
                     Text(
@@ -927,6 +984,74 @@ private fun SyncedLyricsList(
     }
 }
 
+private data class SyllableChunk(
+    val text: String,
+    val wordIndex: Int,
+    val weight: Float,
+    val pauseAfterMs: Long = 0L
+)
+
+private val karaokeVowels = setOf(
+    'а', 'е', 'ё', 'и', 'о', 'у', 'ы', 'э', 'ю', 'я',
+    'a', 'e', 'i', 'o', 'u', 'y'
+)
+
+private fun splitWordIntoSyllables(wordWithSpace: String, wordIndex: Int): List<SyllableChunk> {
+    val trailingSpaceStart = wordWithSpace.indexOfLast { !it.isWhitespace() } + 1
+    val core = wordWithSpace.substring(0, trailingSpaceStart)
+    val trailingSpace = wordWithSpace.substring(trailingSpaceStart)
+    val hasPause = core.endsWith(",") || core.endsWith(";") || core.endsWith(":") ||
+        core.endsWith("—") || core.endsWith("–") || core.endsWith("…") ||
+        core.endsWith("?") || core.endsWith("!") || core.endsWith(".")
+    val pauseMs = if (hasPause) 210L else 0L
+
+    val vowelIndices = core.indices.filter { core[it].lowercaseChar() in karaokeVowels }
+    if (vowelIndices.size <= 1) {
+        val cleanLen = core.count { it.isLetterOrDigit() }
+        val endsVowel = core.trimEnd(',', '.', '!', '?', ';', ':', '—', '–', '-', '"', '»', ')')
+            .lastOrNull()?.lowercaseChar() in karaokeVowels
+        val w = 1.0f + cleanLen.coerceAtMost(5) * 0.10f + if (endsVowel) 0.22f else 0f
+        return listOf(SyllableChunk(wordWithSpace, wordIndex, w, pauseMs))
+    }
+
+    val cutPoints = mutableListOf(0)
+    for (k in 0 until vowelIndices.lastIndex) {
+        val vCur = vowelIndices[k]
+        val vNext = vowelIndices[k + 1]
+        val between = vNext - vCur - 1
+        val cut = when {
+            between <= 0 -> vCur + 1
+            between == 1 -> vCur + 1
+            else -> vCur + 2
+        }
+        if (cut > cutPoints.last() && cut < core.length) {
+            cutPoints.add(cut)
+        }
+    }
+    cutPoints.add(core.length)
+
+    return (0 until cutPoints.lastIndex).map { sIdx ->
+        val rawPart = core.substring(cutPoints[sIdx], cutPoints[sIdx + 1])
+        val isLast = sIdx == cutPoints.lastIndex - 1
+        val fullText = if (isLast) rawPart + trailingSpace else rawPart
+        val cleanLen = rawPart.count { it.isLetterOrDigit() }
+        val endsVowel = rawPart.trimEnd(',', '.', '!', '?', ';', ':', '—', '–', '-', '"', '»', ')')
+            .lastOrNull()?.lowercaseChar() in karaokeVowels
+        val w = 1.0f + cleanLen.coerceAtMost(5) * 0.10f + if (endsVowel) 0.22f else 0f
+        SyllableChunk(
+            text = fullText,
+            wordIndex = wordIndex,
+            weight = w,
+            pauseAfterMs = if (isLast) pauseMs else 0L
+        )
+    }
+}
+
+private fun splitLineIntoSyllables(text: String): List<SyllableChunk> {
+    val words = Regex("\\S+\\s*").findAll(text).map { it.value }.toList()
+    return words.flatMapIndexed { wIdx, word -> splitWordIntoSyllables(word, wIdx) }
+}
+
 @Composable
 private fun WordSyncedLyricText(
     line: LyricLine,
@@ -934,46 +1059,58 @@ private fun WordSyncedLyricText(
     nextLineTimeMs: Long,
     modifier: Modifier = Modifier
 ) {
-    val tokens = remember(line.text) {
-        Regex("\\S+\\s*").findAll(line.text).map { it.value }.toList()
-    }
-    val wordBounds = remember(line.timeMs, line.text, line.wordTimestampsMs, nextLineTimeMs) {
-        if (tokens.isEmpty()) return@remember emptyList<Pair<Long, Long>>()
+    val syllables = remember(line.text) { splitLineIntoSyllables(line.text) }
+    val wordCount = remember(syllables) { (syllables.maxOfOrNull { it.wordIndex } ?: -1) + 1 }
+
+    val syllableBounds = remember(line.timeMs, line.text, line.wordTimestampsMs, nextLineTimeMs) {
+        if (syllables.isEmpty()) return@remember emptyList<Pair<Long, Long>>()
         val explicit = line.wordTimestampsMs
-        if (explicit != null && explicit.size == tokens.size) {
-            tokens.indices.map { i ->
-                val start = explicit[i]
-                val end = explicit.getOrNull(i + 1)
-                    ?: minOf(nextLineTimeMs, start + maxOf(450L, tokens[i].trim().length * 95L))
-                start to end.coerceAtLeast(start + 120L)
+        if (explicit != null && explicit.size == wordCount) {
+            val grouped = syllables.groupBy { it.wordIndex }
+            val result = mutableListOf<Pair<Long, Long>>()
+            for (wIdx in 0 until wordCount) {
+                val wStart = explicit[wIdx]
+                val wEnd = explicit.getOrNull(wIdx + 1)
+                    ?: minOf(nextLineTimeMs, wStart + maxOf(420L, (grouped[wIdx]?.size ?: 1) * 210L))
+                val wSpan = (wEnd - wStart).coerceAtLeast(100L)
+                val chunks = grouped[wIdx].orEmpty()
+                val totalW = chunks.sumOf { it.weight.toDouble() }.toFloat().coerceAtLeast(1f)
+                var cur = wStart
+                chunks.forEach { ch ->
+                    val dur = (wSpan * (ch.weight / totalW)).toLong().coerceAtLeast(50L)
+                    result.add(cur to (cur + dur))
+                    cur += dur
+                }
             }
+            result
         } else {
-            val vowels = "аеёиоуыэюяaeiouy"
-            val gapSpan = (nextLineTimeMs - line.timeMs - 140L).coerceAtLeast(800L)
-            val weights = tokens.mapIndexed { i, tok ->
-                val cleanWord = tok.trim().trimEnd('.', ',', '!', '?', ';', ':', '—', '–', '-', '"', '»', ')', ']')
-                var w = cleanWord.length + 1.4f
-                val lastChar = cleanWord.lastOrNull()?.lowercaseChar()
-                if (lastChar != null && lastChar in vowels) {
-                    w *= 1.25f
-                }
-                if (i == tokens.lastIndex && gapSpan > 2500L) {
-                    w *= 2.2f
-                }
-                w
+            val rawGap = (nextLineTimeMs - line.timeMs - 80L).coerceAtLeast(500L)
+            val pauseTotal = syllables.sumOf { it.pauseAfterMs }
+            val naturalVocalMs = syllables.size * 235L + pauseTotal + 260L
+            val sungSpan = if (rawGap <= naturalVocalMs) {
+                (rawGap * 0.92f).toLong()
+            } else {
+                minOf(
+                    (rawGap * 0.88f).toLong(),
+                    naturalVocalMs + minOf(900L, ((rawGap - naturalVocalMs) * 0.26f).toLong())
+                )
+            }
+            val effectivePauses = if (pauseTotal > sungSpan * 0.30f && pauseTotal > 0L) {
+                (sungSpan * 0.30f) / pauseTotal.toFloat()
+            } else {
+                1f
+            }
+            val activeVocalMs = (sungSpan - (pauseTotal * effectivePauses).toLong()).coerceAtLeast(320L)
+            val weights = syllables.mapIndexed { idx, s ->
+                if (idx == syllables.lastIndex) s.weight * 1.35f else s.weight
             }
             val totalWeight = weights.sum().coerceAtLeast(1f)
-            val naturalSpan = if (gapSpan <= 6000L) {
-                (gapSpan * 0.92).toLong()
-            } else {
-                minOf(gapSpan, maxOf(1700L, line.text.length * 112L) + 1200L)
-            }
             var cursor = line.timeMs
-            tokens.indices.map { i ->
-                val dur = (naturalSpan * (weights[i] / totalWeight)).toLong().coerceAtLeast(120L)
+            syllables.indices.map { i ->
+                val dur = (activeVocalMs * (weights[i] / totalWeight)).toLong().coerceAtLeast(65L)
                 val start = cursor
                 val end = start + dur
-                cursor = end
+                cursor = end + (syllables[i].pauseAfterMs * effectivePauses).toLong()
                 start to end
             }
         }
@@ -981,20 +1118,20 @@ private fun WordSyncedLyricText(
 
     val pos = currentPosMs
     val styled = buildAnnotatedString {
-        tokens.forEachIndexed { idx, token ->
-            val (wStart, wEnd) = wordBounds.getOrElse(idx) { line.timeMs to nextLineTimeMs }
+        syllables.forEachIndexed { idx, chunk ->
+            val (sStart, sEnd) = syllableBounds.getOrElse(idx) { line.timeMs to nextLineTimeMs }
             when {
-                pos >= wEnd -> withStyle(SpanStyle(color = Color.White)) { append(token) }
-                pos <= wStart -> withStyle(SpanStyle(color = Color.White.copy(alpha = 0.36f))) { append(token) }
+                pos >= sEnd -> withStyle(SpanStyle(color = Color.White)) { append(chunk.text) }
+                pos <= sStart -> withStyle(SpanStyle(color = Color.White.copy(alpha = 0.36f))) { append(chunk.text) }
                 else -> {
-                    val frac = ((pos - wStart).toFloat() / (wEnd - wStart).coerceAtLeast(1L).toFloat()).coerceIn(0f, 1f)
-                    val splitIdx = (frac * token.length).toInt().coerceIn(1, token.length)
+                    val frac = ((pos - sStart).toFloat() / (sEnd - sStart).coerceAtLeast(1L).toFloat()).coerceIn(0f, 1f)
+                    val splitIdx = (frac * chunk.text.length).toInt().coerceIn(1, chunk.text.length)
                     withStyle(SpanStyle(color = YandexColors.Yellow)) {
-                        append(token.substring(0, splitIdx))
+                        append(chunk.text.substring(0, splitIdx))
                     }
-                    if (splitIdx < token.length) {
-                        withStyle(SpanStyle(color = Color.White.copy(alpha = 0.72f))) {
-                            append(token.substring(splitIdx))
+                    if (splitIdx < chunk.text.length) {
+                        withStyle(SpanStyle(color = Color(0xFFFFE57F).copy(alpha = 0.78f))) {
+                            append(chunk.text.substring(splitIdx))
                         }
                     }
                 }

@@ -1,9 +1,11 @@
 package ru.tgwave.stats.ui.screens
 
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -35,10 +37,18 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -55,6 +65,7 @@ import ru.tgwave.stats.ui.components.EraTimelineBridgeCard
 import ru.tgwave.stats.ui.components.HourlyActivityCard
 import ru.tgwave.stats.ui.components.PeriodLeadersDuoCard
 import ru.tgwave.stats.ui.components.RepeatAndDiscoveryRow
+import ru.tgwave.stats.ui.components.SegmentedWeekdayVuCard
 import ru.tgwave.stats.ui.components.TasteAuraHeroCard
 import ru.tgwave.stats.ui.components.TasteBalanceGauge
 import ru.tgwave.stats.ui.theme.YandexColors
@@ -165,7 +176,7 @@ fun TastesScreen(
         }
 
         item {
-            WeekdayDistributionCard(weekdayMinutes = report.weekdayMinutes)
+            SegmentedWeekdayVuCard(weekdayMinutes = report.weekdayMinutes)
         }
 
         item {
@@ -397,71 +408,88 @@ private fun GenreDnaCard(
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             topGenres.forEach { genre ->
                 val color = Color(genre.colorHex)
-                Column(
+                Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(YandexColors.SurfaceElevated)
-                        .clickable { onOpenGenre(genre.genre) }
-                        .padding(horizontal = 12.dp, vertical = 10.dp),
-                    verticalArrangement = Arrangement.spacedBy(7.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(Color(0xFF1A1A22))
+                        .border(0.8.dp, color.copy(alpha = 0.24f), RoundedCornerShape(14.dp))
+                        .clickable { onOpenGenre(genre.genre) },
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(9.dp)
-                                .clip(CircleShape)
-                                .background(color)
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            text = genre.genre,
-                            color = YandexColors.TextPrimary,
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f)
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-
-                        if (genre.topArtistAvatars.isNotEmpty()) {
-                            Box(
-                                modifier = Modifier
-                                    .width((20 + (genre.topArtistAvatars.size - 1) * 10).dp)
-                                    .height(20.dp)
-                            ) {
-                                genre.topArtistAvatars.forEachIndexed { aIdx, url ->
-                                    ArtworkImage(
-                                        imageUrl = url,
-                                        fallbackTitle = genre.genre,
-                                        isCircle = true,
-                                        modifier = Modifier
-                                            .offset(x = (aIdx * 10).dp)
-                                            .size(20.dp)
-                                            .border(1.dp, YandexColors.SurfaceElevated, CircleShape)
-                                    )
-                                }
-                            }
-                            Spacer(modifier = Modifier.width(8.dp))
-                        }
-
-                        Text(
-                            text = "${genre.listenedMinutes} мин · ${genre.sharePercent}% ›",
-                            color = color,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.ExtraBold
-                        )
-                    }
-                    CrispProgressBar(
-                        progress = (genre.sharePercent / 100f).coerceIn(0.04f, 1f),
-                        color = color,
-                        trackColor = Color.White.copy(alpha = 0.08f),
-                        height = 5.dp
+                    Box(
+                        modifier = Modifier
+                            .width(4.dp)
+                            .height(54.dp)
+                            .background(color)
                     )
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(horizontal = 12.dp, vertical = 9.dp),
+                        verticalArrangement = Arrangement.spacedBy(7.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = genre.genre,
+                                color = YandexColors.TextPrimary,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+
+                            if (genre.topArtistAvatars.isNotEmpty()) {
+                                Box(
+                                    modifier = Modifier
+                                        .width((20 + (genre.topArtistAvatars.size - 1) * 10).dp)
+                                        .height(20.dp)
+                                ) {
+                                    genre.topArtistAvatars.forEachIndexed { aIdx, url ->
+                                        ArtworkImage(
+                                            imageUrl = url,
+                                            fallbackTitle = genre.genre,
+                                            isCircle = true,
+                                            modifier = Modifier
+                                                .offset(x = (aIdx * 10).dp)
+                                                .size(20.dp)
+                                                .border(1.dp, Color(0xFF1A1A22), CircleShape)
+                                        )
+                                    }
+                                }
+                                Spacer(modifier = Modifier.width(8.dp))
+                            }
+
+                            Text(
+                                text = "${genre.listenedMinutes} мин · ${genre.sharePercent}% ›",
+                                color = color,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum")
+                            )
+                        }
+                        // 14-segment micro-LED indicator bar
+                        val ratio = (genre.sharePercent / 100f).coerceIn(0.05f, 1f)
+                        Canvas(modifier = Modifier.fillMaxWidth().height(5.dp)) {
+                            val segs = 14
+                            val gap = 3.dp.toPx()
+                            val sw = (size.width - gap * (segs - 1)) / segs
+                            val lit = (ratio * segs).roundToInt().coerceIn(1, segs)
+                            for (s in 0 until segs) {
+                                drawRoundRect(
+                                    color = if (s < lit) color else Color.White.copy(alpha = 0.08f),
+                                    topLeft = Offset(s * (sw + gap), 0f),
+                                    size = Size(sw, size.height),
+                                    cornerRadius = CornerRadius(2.dp.toPx(), 2.dp.toPx())
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -636,60 +664,161 @@ private fun YearlyWaveCard(
             }
         }
 
-        Row(
+        // Mirrored Studio Audio-Waveform & Smooth Bezier Sound Envelope
+        Canvas(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(98.dp),
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-            verticalAlignment = Alignment.Bottom
-        ) {
-            visible.forEachIndexed { idx, mins ->
-                val isSelected = safeSel == idx
-                val ratio = (mins.toFloat() / maxVal.toFloat()).coerceIn(0.08f, 1f)
-                Column(
-                    modifier = Modifier
-                        .weight(1f)
-                        .clip(RoundedCornerShape(8.dp))
-                        .clickable { selectedIdx = idx }
-                        .padding(vertical = 2.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Bottom
-                ) {
-                    if (isSelected && mins > 0) {
-                        Text(
-                            text = "$mins",
-                            color = YandexColors.Yellow,
-                            fontSize = 9.sp,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1
-                        )
-                    } else {
-                        Spacer(modifier = Modifier.height(12.dp))
+                .height(126.dp)
+                .pointerInput(visible) {
+                    detectTapGestures { offset ->
+                        if (visible.size <= 1) {
+                            selectedIdx = 0
+                            return@detectTapGestures
+                        }
+                        val pad = 12.dp.toPx()
+                        val usableW = (size.width - pad * 2f).coerceAtLeast(10f)
+                        val t = ((offset.x - pad) / usableW).coerceIn(0f, 1f)
+                        selectedIdx = (t * (visible.size - 1)).roundToInt().coerceIn(0, visible.lastIndex)
                     }
-                    Spacer(modifier = Modifier.height(2.dp))
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height((58f * ratio).dp)
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(
-                                when {
-                                    isSelected -> YandexColors.Yellow
-                                    mins > 0 -> YandexColors.WaveCyan.copy(alpha = 0.78f)
-                                    else -> Color.White.copy(alpha = 0.08f)
-                                }
-                            )
+                }
+        ) {
+            val w = size.width
+            val h = size.height
+            val pad = 12.dp.toPx()
+            val usableW = (w - pad * 2f).coerceAtLeast(10f)
+            val baseY = h * 0.72f
+            val upMaxH = baseY - 12.dp.toPx()
+            val downMaxH = (h - baseY) - 6.dp.toPx()
+
+            // Subtle baseline axis
+            drawLine(
+                color = Color.White.copy(alpha = 0.14f),
+                start = Offset(0f, baseY),
+                end = Offset(w, baseY),
+                strokeWidth = 1.dp.toPx()
+            )
+            // Studio horizontal guide hairlines
+            drawLine(
+                color = Color.White.copy(alpha = 0.05f),
+                start = Offset(0f, baseY - upMaxH * 0.5f),
+                end = Offset(w, baseY - upMaxH * 0.5f),
+                strokeWidth = 0.7.dp.toPx()
+            )
+
+            val upperPts = visible.mapIndexed { idx, mins ->
+                val x = if (visible.size == 1) w / 2f else pad + (idx.toFloat() / (visible.size - 1)) * usableW
+                val r = (mins.toFloat() / maxVal.toFloat()).coerceIn(0f, 1f)
+                Offset(x, baseY - upMaxH * r)
+            }
+            val lowerPts = visible.mapIndexed { idx, mins ->
+                val x = upperPts[idx].x
+                val r = (mins.toFloat() / maxVal.toFloat()).coerceIn(0f, 1f)
+                Offset(x, baseY + downMaxH * r * 0.85f)
+            }
+
+            if (upperPts.size >= 2) {
+                val upPath = Path().apply {
+                    moveTo(upperPts.first().x, upperPts.first().y)
+                    for (i in 0 until upperPts.lastIndex) {
+                        val p0 = upperPts[i]
+                        val p1 = upperPts[i + 1]
+                        val cx = (p0.x + p1.x) / 2f
+                        cubicTo(cx, p0.y, cx, p1.y, p1.x, p1.y)
+                    }
+                }
+                val upFill = Path().apply {
+                    addPath(upPath)
+                    lineTo(upperPts.last().x, baseY)
+                    lineTo(upperPts.first().x, baseY)
+                    close()
+                }
+                drawPath(
+                    path = upFill,
+                    brush = Brush.verticalGradient(
+                        colors = listOf(YandexColors.WaveCyan.copy(alpha = 0.42f), YandexColors.WavePink.copy(alpha = 0.14f), Color.Transparent),
+                        startY = 10.dp.toPx(),
+                        endY = baseY
                     )
-                    Spacer(modifier = Modifier.height(5.dp))
-                    Text(
-                        text = monthsShort.getOrElse(idx) { "" },
-                        color = if (isSelected) Color.White else YandexColors.TextSecondary,
-                        fontSize = if (visible.size > 9) 9.sp else 10.sp,
-                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
-                        maxLines = 1,
-                        textAlign = TextAlign.Center
+                )
+                drawPath(
+                    path = upPath,
+                    brush = Brush.horizontalGradient(listOf(YandexColors.WaveCyan, YandexColors.Yellow)),
+                    style = Stroke(width = 2.4.dp.toPx(), cap = StrokeCap.Round)
+                )
+
+                val downPath = Path().apply {
+                    moveTo(lowerPts.first().x, lowerPts.first().y)
+                    for (i in 0 until lowerPts.lastIndex) {
+                        val p0 = lowerPts[i]
+                        val p1 = lowerPts[i + 1]
+                        val cx = (p0.x + p1.x) / 2f
+                        cubicTo(cx, p0.y, cx, p1.y, p1.x, p1.y)
+                    }
+                }
+                val downFill = Path().apply {
+                    addPath(downPath)
+                    lineTo(lowerPts.last().x, baseY)
+                    lineTo(lowerPts.first().x, baseY)
+                    close()
+                }
+                drawPath(
+                    path = downFill,
+                    brush = Brush.verticalGradient(
+                        colors = listOf(YandexColors.WaveCyan.copy(alpha = 0.22f), Color.Transparent),
+                        startY = baseY,
+                        endY = h
+                    )
+                )
+            }
+
+            // Vertical mirrored waveform ticks for each month + selected cursor
+            upperPts.forEachIndexed { idx, pt ->
+                val isSel = idx == safeSel
+                drawLine(
+                    color = if (isSel) YandexColors.Yellow else Color.White.copy(alpha = 0.14f),
+                    start = Offset(pt.x, pt.y),
+                    end = Offset(pt.x, lowerPts[idx].y),
+                    strokeWidth = if (isSel) 1.8.dp.toPx() else 1.dp.toPx(),
+                    cap = StrokeCap.Round
+                )
+                drawCircle(
+                    color = if (isSel) YandexColors.Yellow else YandexColors.WaveCyan.copy(alpha = 0.85f),
+                    radius = if (isSel) 5.dp.toPx() else 2.5.dp.toPx(),
+                    center = pt
+                )
+                if (isSel) {
+                    drawCircle(
+                        color = YandexColors.Yellow.copy(alpha = 0.28f),
+                        radius = 10.dp.toPx(),
+                        center = pt
+                    )
+                    drawCircle(
+                        color = Color(0xFF0E0E14),
+                        radius = 2.dp.toPx(),
+                        center = pt
                     )
                 }
+            }
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            visible.forEachIndexed { idx, _ ->
+                val isSel = idx == safeSel
+                Text(
+                    text = monthsShort.getOrElse(idx) { "" },
+                    color = if (isSel) YandexColors.Yellow else YandexColors.TextMuted,
+                    fontSize = if (visible.size > 9) 9.sp else 10.sp,
+                    fontWeight = if (isSel) FontWeight.ExtraBold else FontWeight.Medium,
+                    maxLines = 1,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .clickable { selectedIdx = idx }
+                        .padding(horizontal = 2.dp, vertical = 2.dp)
+                )
             }
         }
     }

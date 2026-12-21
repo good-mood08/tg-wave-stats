@@ -7,6 +7,7 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -179,8 +180,9 @@ fun YandexMiniPlayerBar(
         modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = 10.dp, vertical = 6.dp)
-            .clip(RoundedCornerShape(14.dp))
-            .background(Color(0xFF1F1F24))
+            .clip(RoundedCornerShape(16.dp))
+            .background(Color(0xFF191920))
+            .border(0.8.dp, Color.White.copy(alpha = 0.10f), RoundedCornerShape(16.dp))
             .clickable(onClick = onClick)
     ) {
         Row(
@@ -191,15 +193,19 @@ fun YandexMiniPlayerBar(
         ) {
             val remoteUrl = (coverUrl ?: liveNowPlaying.artistImageUrl)
                 ?.takeIf { it.startsWith("http", ignoreCase = true) }
-            ArtworkImage(
+            SleeveWithPeekingVinyl(
                 imageUrl = remoteUrl,
                 directBitmap = if (remoteUrl == null) liveNowPlaying.coverBitmap else null,
                 fallbackTitle = liveNowPlaying.artist,
+                sleeveSize = 40.dp,
+                vinylPeek = 13.dp,
+                labelColor = YandexColors.Yellow,
                 cornerRadius = 8.dp,
+                spinning = liveNowPlaying.isPlaying,
+                spinDurationMs = 7500,
                 expandable = true,
                 expandTitle = liveNowPlaying.title,
-                expandSubtitle = liveNowPlaying.artist,
-                modifier = Modifier.size(42.dp)
+                expandSubtitle = liveNowPlaying.artist
             )
             Spacer(modifier = Modifier.width(10.dp))
             Column(modifier = Modifier.weight(1f)) {

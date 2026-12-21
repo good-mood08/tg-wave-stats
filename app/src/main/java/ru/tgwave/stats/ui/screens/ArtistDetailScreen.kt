@@ -49,6 +49,7 @@ import ru.tgwave.stats.domain.TrackStat
 import ru.tgwave.stats.ui.components.AppIcons
 import ru.tgwave.stats.ui.components.ArtworkImage
 import ru.tgwave.stats.ui.components.HourlyActivityCard
+import ru.tgwave.stats.ui.components.SegmentedWeekdayVuCard
 import ru.tgwave.stats.ui.theme.YandexColors
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -270,9 +271,9 @@ fun ArtistDetailScreen(
                     peakLabel = detail.peakDayPeriodLabel,
                     title = "Когда ты слушаешь артиста"
                 )
-                ArtistWeekdayCard(
+                SegmentedWeekdayVuCard(
                     weekdayMinutes = detail.weekdayMinutes,
-                    favoriteWeekdayLabel = detail.favoriteWeekdayLabel
+                    title = "Дни недели"
                 )
             }
         }

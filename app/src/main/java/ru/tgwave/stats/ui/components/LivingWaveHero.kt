@@ -45,6 +45,8 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
@@ -185,29 +187,52 @@ private fun HeroAmbientAuraCanvas(
         val h = size.height
         if (w <= 0f || h <= 0f) return@Canvas
 
-        val leftCenter = Offset(w * 0.22f, h * 0.36f)
-        val leftRadius = w * (0.72f + 0.14f * kick)
-        drawCircle(
-            brush = Brush.radialGradient(
-                colors = listOf(primaryGlow.copy(alpha = 0.20f + 0.24f * kick), Color.Transparent),
-                center = leftCenter,
-                radius = leftRadius
-            ),
-            radius = leftRadius,
-            center = leftCenter
+        // Soft diagonal cover wash instead of flat circles
+        drawRect(
+            brush = Brush.linearGradient(
+                colorStops = arrayOf(
+                    0.0f to primaryGlow.copy(alpha = 0.24f + 0.16f * kick),
+                    0.50f to secondaryGlow.copy(alpha = 0.16f + 0.10f * snare),
+                    1.0f to Color.Transparent
+                ),
+                start = Offset(0f, 0f),
+                end = Offset(w, h)
+            )
         )
-
-        val rightCenter = Offset(w * 0.85f, h * 0.44f)
-        val rightRadius = w * (0.64f + 0.10f * snare)
-        drawCircle(
-            brush = Brush.radialGradient(
-                colors = listOf(secondaryGlow.copy(alpha = 0.14f + 0.16f * snare), Color.Transparent),
-                center = rightCenter,
-                radius = rightRadius
-            ),
-            radius = rightRadius,
-            center = rightCenter
-        )
+        // Flowing cubic-Bezier sound-wave contour ribbons
+        for (i in 0..2) {
+            val yBase = h * (0.28f + i * 0.24f)
+            val amp = (18f + i * 9f).dp.toPx() + (kick * 14f).dp.toPx()
+            val wave = Path().apply {
+                moveTo(-w * 0.05f, yBase)
+                cubicTo(
+                    w * 0.28f, yBase - amp,
+                    w * 0.64f, yBase + amp * 1.05f,
+                    w * 1.05f, yBase - amp * 0.40f
+                )
+            }
+            val waveCol = if (i % 2 == 0) primaryGlow else secondaryGlow
+            drawPath(
+                path = wave,
+                brush = Brush.horizontalGradient(
+                    listOf(
+                        waveCol.copy(alpha = (0.22f - i * 0.05f) + kick * 0.12f),
+                        Color.Transparent
+                    )
+                ),
+                style = Stroke(width = (1.6f - i * 0.35f).dp.toPx(), cap = StrokeCap.Round)
+            )
+        }
+        // Subtle concentric vinyl micro-arcs anchored upper-right
+        val arcCenter = Offset(w * 0.94f, h * 0.10f)
+        for (rIdx in 1..4) {
+            drawCircle(
+                color = Color.White.copy(alpha = 0.055f - rIdx * 0.008f),
+                radius = (34f + rIdx * 24f).dp.toPx(),
+                center = arcCenter,
+                style = Stroke(width = 0.8.dp.toPx())
+            )
+        }
 
         drawRect(
             brush = Brush.verticalGradient(
@@ -594,43 +619,26 @@ private fun HeroCoverRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        Box(
-            modifier = Modifier.size(106.dp),
-            contentAlignment = Alignment.Center
-        ) {
-            Canvas(modifier = Modifier.fillMaxSize()) {
-                val r = (size.minDimension / 2f) * (0.98f + kick * 0.22f)
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        colors = listOf(
-                            primaryGlow.copy(alpha = if (isPlaying) 0.18f + 0.36f * kick else 0.14f),
-                            Color.Transparent
-                        ),
-                        center = center,
-                        radius = r
-                    ),
-                    radius = r
-                )
+        SleeveWithPeekingVinyl(
+            imageUrl = coverUrl,
+            directBitmap = directBitmap,
+            fallbackTitle = artist,
+            sleeveSize = 90.dp,
+            vinylPeek = 24.dp,
+            labelColor = primaryGlow,
+            cornerRadius = 16.dp,
+            spinning = isPlaying,
+            spinDurationMs = 8500,
+            onBitmapLoaded = onBitmapLoaded,
+            expandable = true,
+            expandTitle = title,
+            expandSubtitle = artist,
+            modifier = Modifier.graphicsLayer {
+                val s = 1f + if (isPlaying && kick > 0f) kick * 0.035f else 0f
+                scaleX = s
+                scaleY = s
             }
-
-            ArtworkImage(
-                imageUrl = coverUrl,
-                directBitmap = directBitmap,
-                fallbackTitle = artist,
-                cornerRadius = 18.dp,
-                onBitmapLoaded = onBitmapLoaded,
-                expandable = true,
-                expandTitle = title,
-                expandSubtitle = artist,
-                modifier = Modifier
-                    .size(96.dp)
-                    .graphicsLayer {
-                        val s = 1f + if (isPlaying) kick * 0.045f else 0f
-                        scaleX = s
-                        scaleY = s
-                    }
-            )
-        }
+        )
 
         Column(
             modifier = Modifier.weight(1f),

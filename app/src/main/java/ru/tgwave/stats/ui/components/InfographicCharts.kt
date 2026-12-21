@@ -26,6 +26,7 @@ import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -39,13 +40,20 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
+import kotlin.math.PI
+import kotlin.math.atan2
+import kotlin.math.cos
+import kotlin.math.roundToInt
+import kotlin.math.sin
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -66,7 +74,6 @@ import java.time.LocalDate
 import java.time.YearMonth
 import java.time.format.DateTimeFormatter
 import java.time.temporal.TemporalAdjusters
-import kotlin.math.roundToInt
 
 private enum class HeatmapScope(val label: String) {
     WEEK("Неделя"),
@@ -1152,8 +1159,15 @@ fun TasteBalanceGauge(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(22.dp))
-            .background(YandexColors.Surface)
+            .clip(RoundedCornerShape(24.dp))
+            .background(Color(0xFF13131A))
+            .border(
+                width = 0.9.dp,
+                brush = Brush.horizontalGradient(
+                    listOf(YandexColors.Yellow.copy(alpha = 0.34f), YandexColors.WaveEmerald.copy(alpha = 0.34f))
+                ),
+                shape = RoundedCornerShape(24.dp)
+            )
             .padding(18.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
@@ -1163,42 +1177,25 @@ fun TasteBalanceGauge(
             color = YandexColors.TextPrimary
         )
 
-        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Text("Доля Топ-3 артистов", color = YandexColors.TextSecondary, fontSize = 12.sp)
-                Text("$top3SharePercent%", color = YandexColors.Yellow, fontWeight = FontWeight.Bold, fontSize = 13.sp)
-            }
-            CrispProgressBar(
-                progress = (top3SharePercent / 100f).coerceIn(0.03f, 1f),
-                color = YandexColors.Yellow,
-                trackColor = Color.White.copy(alpha = 0.08f),
-                height = 7.dp
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            AnalogVuDialCard(
+                title = "Фокус Топ-3",
+                percent = top3SharePercent,
+                accentColor = YandexColors.Yellow,
+                leftLabel = "Широкий",
+                rightLabel = "Фокус",
+                modifier = Modifier.weight(1f)
             )
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Text("Широкий кругозор", color = YandexColors.TextMuted, fontSize = 10.sp)
-                Text("Фокус на любимых", color = YandexColors.TextMuted, fontSize = 10.sp)
-            }
-        }
-
-        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Text("Дослушиваемость треков", color = YandexColors.TextSecondary, fontSize = 12.sp)
-                Text("$avgCompletionPercent%", color = YandexColors.WaveEmerald, fontWeight = FontWeight.Bold, fontSize = 13.sp)
-            }
-            CrispProgressBar(
-                progress = (avgCompletionPercent / 100f).coerceIn(0.03f, 1f),
-                color = YandexColors.WaveEmerald,
-                trackColor = Color.White.copy(alpha = 0.08f),
-                height = 7.dp
+            AnalogVuDialCard(
+                title = "Дослушивание",
+                percent = avgCompletionPercent,
+                accentColor = YandexColors.WaveEmerald,
+                leftLabel = "Скипы",
+                rightLabel = "Целиком",
+                modifier = Modifier.weight(1f)
             )
         }
 
@@ -1206,9 +1203,10 @@ fun TasteBalanceGauge(
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(14.dp))
-                .background(YandexColors.SurfaceElevated)
+                .background(Color(0xFF1A1A23))
+                .border(0.7.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(14.dp))
                 .clickable(onClick = onOpenArtistsChart)
-                .padding(12.dp),
+                .padding(horizontal = 13.dp, vertical = 12.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -1221,8 +1219,284 @@ fun TasteBalanceGauge(
                 text = "+$newArtistsCount из $uniqueArtists ›",
                 color = YandexColors.WaveCyan,
                 fontWeight = FontWeight.ExtraBold,
-                fontSize = 14.sp
+                fontSize = 13.sp,
+                style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum")
             )
+        }
+    }
+}
+
+@Composable
+private fun AnalogVuDialCard(
+    title: String,
+    percent: Int,
+    accentColor: Color,
+    leftLabel: String,
+    rightLabel: String,
+    modifier: Modifier = Modifier
+) {
+    val clamped = percent.coerceIn(0, 100)
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(18.dp))
+            .background(Color(0xFF191922))
+            .border(0.8.dp, accentColor.copy(alpha = 0.22f), RoundedCornerShape(18.dp))
+            .padding(horizontal = 10.dp, vertical = 12.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        Text(
+            text = title,
+            color = YandexColors.TextSecondary,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1
+        )
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(86.dp),
+            contentAlignment = Alignment.BottomCenter
+        ) {
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val startDeg = 165f
+                val totalSweep = 210f
+                val diameter = minOf(size.width * 0.88f, size.height * 1.48f)
+                val radius = diameter / 2f
+                val cx = size.width / 2f
+                val cy = size.height * 0.84f
+                val topLeft = Offset(cx - radius, cy - radius)
+                val arcSize = Size(diameter, diameter)
+
+                // Subtle background dial track
+                drawArc(
+                    color = Color.White.copy(alpha = 0.08f),
+                    startAngle = startDeg,
+                    sweepAngle = totalSweep,
+                    useCenter = false,
+                    topLeft = topLeft,
+                    size = arcSize,
+                    style = Stroke(width = 7.dp.toPx(), cap = StrokeCap.Round)
+                )
+                // Active glowing arc
+                val activeSweep = totalSweep * (clamped / 100f)
+                if (activeSweep > 1f) {
+                    drawArc(
+                        color = accentColor.copy(alpha = 0.24f),
+                        startAngle = startDeg,
+                        sweepAngle = activeSweep,
+                        useCenter = false,
+                        topLeft = topLeft,
+                        size = arcSize,
+                        style = Stroke(width = 12.dp.toPx(), cap = StrokeCap.Round)
+                    )
+                    drawArc(
+                        color = accentColor,
+                        startAngle = startDeg,
+                        sweepAngle = activeSweep,
+                        useCenter = false,
+                        topLeft = topLeft,
+                        size = arcSize,
+                        style = Stroke(width = 7.dp.toPx(), cap = StrokeCap.Round)
+                    )
+                }
+
+                // Scale tick marks around outer dial
+                val tickCount = 10
+                for (i in 0..tickCount) {
+                    val deg = startDeg + (totalSweep * i / tickCount)
+                    val rad = (deg * PI / 180.0).toFloat()
+                    val major = i % 5 == 0
+                    val innerR = radius - (if (major) 14.dp.toPx() else 11.dp.toPx())
+                    val outerR = radius - 8.dp.toPx()
+                    drawLine(
+                        color = if (i * 10 <= clamped) accentColor.copy(alpha = 0.72f) else Color.White.copy(alpha = 0.16f),
+                        start = Offset(cx + cos(rad) * innerR, cy + sin(rad) * innerR),
+                        end = Offset(cx + cos(rad) * outerR, cy + sin(rad) * outerR),
+                        strokeWidth = if (major) 1.6.dp.toPx() else 1.dp.toPx(),
+                        cap = StrokeCap.Round
+                    )
+                }
+
+                // Needle pointer
+                val needleDeg = startDeg + activeSweep
+                val needleRad = (needleDeg * PI / 180.0).toFloat()
+                val needleLen = radius * 0.72f
+                drawLine(
+                    color = Color.White.copy(alpha = 0.90f),
+                    start = Offset(cx, cy),
+                    end = Offset(cx + cos(needleRad) * needleLen, cy + sin(needleRad) * needleLen),
+                    strokeWidth = 2.dp.toPx(),
+                    cap = StrokeCap.Round
+                )
+                drawCircle(color = accentColor, radius = 4.5.dp.toPx(), center = Offset(cx, cy))
+                drawCircle(color = Color(0xFF191922), radius = 2.dp.toPx(), center = Offset(cx, cy))
+            }
+            Text(
+                text = "$clamped%",
+                color = Color.White,
+                fontSize = 18.sp,
+                fontWeight = FontWeight.Black,
+                style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum"),
+                modifier = Modifier.padding(bottom = 26.dp)
+            )
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(leftLabel, color = YandexColors.TextMuted, fontSize = 9.sp)
+            Text(rightLabel, color = accentColor.copy(alpha = 0.85f), fontSize = 9.sp, fontWeight = FontWeight.Bold)
+        }
+    }
+}
+
+@Composable
+fun SegmentedWeekdayVuCard(
+    weekdayMinutes: List<Int>,
+    title: String = "Дни недели",
+    modifier: Modifier = Modifier
+) {
+    val labels = listOf("Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс")
+    val totalMins = weekdayMinutes.sum().coerceAtLeast(1)
+    val maxVal = (weekdayMinutes.maxOrNull() ?: 1).coerceAtLeast(1)
+    val peakIdx = remember(weekdayMinutes) {
+        weekdayMinutes.indices.maxByOrNull { weekdayMinutes[it] } ?: 0
+    }
+    var selectedIdx by remember(weekdayMinutes) { mutableIntStateOf(peakIdx) }
+    val weekdaySum = weekdayMinutes.take(5).sum()
+    val weekendSum = weekdayMinutes.drop(5).sum()
+    val weekdayPct = if (weekdayMinutes.sum() > 0) ((weekdaySum * 100.0) / totalMins).roundToInt() else 0
+    val weekendPct = if (weekdayMinutes.sum() > 0) (100 - weekdayPct) else 0
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(24.dp))
+            .background(Color(0xFF13131A))
+            .border(0.9.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(24.dp))
+            .padding(18.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleLarge,
+                color = YandexColors.TextPrimary
+            )
+            if (weekdayMinutes.sum() > 0) {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(YandexColors.WavePink.copy(alpha = 0.14f))
+                        .border(0.7.dp, YandexColors.WavePink.copy(alpha = 0.35f), RoundedCornerShape(50))
+                        .padding(horizontal = 9.dp, vertical = 4.dp)
+                ) {
+                    Text(
+                        text = "Будни $weekdayPct% · Вых $weekendPct%",
+                        color = YandexColors.WavePink,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                        style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum")
+                    )
+                }
+            }
+        }
+
+        Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+            weekdayMinutes.forEachIndexed { idx, mins ->
+                val isSelected = idx == selectedIdx
+                val isWeekend = idx >= 5
+                val ratio = if (weekdayMinutes.sum() > 0) (mins.toFloat() / maxVal.toFloat()).coerceIn(0f, 1f) else 0f
+                val pct = if (weekdayMinutes.sum() > 0) ((mins * 100.0) / totalMins).roundToInt() else 0
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(if (isSelected) Color(0xFF1F1F2B) else Color(0xFF181820))
+                        .border(
+                            0.8.dp,
+                            if (isSelected) YandexColors.Yellow.copy(alpha = 0.48f) else Color.Transparent,
+                            RoundedCornerShape(12.dp)
+                        )
+                        .clickable { selectedIdx = idx }
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(9.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .width(28.dp)
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(
+                                when {
+                                    isSelected -> YandexColors.Yellow
+                                    isWeekend -> YandexColors.WavePink.copy(alpha = 0.20f)
+                                    else -> Color.White.copy(alpha = 0.07f)
+                                }
+                            )
+                            .padding(vertical = 3.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = labels.getOrElse(idx) { "" },
+                            color = when {
+                                isSelected -> Color.Black
+                                isWeekend -> YandexColors.WavePink
+                                else -> YandexColors.TextPrimary
+                            },
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.ExtraBold
+                        )
+                    }
+
+                    // 18-segment studio LED VU meter bar
+                    Canvas(modifier = Modifier.weight(1f).height(11.dp)) {
+                        val segCount = 18
+                        val gap = 2.6.dp.toPx()
+                        val sw = ((size.width - gap * (segCount - 1)) / segCount).coerceAtLeast(2f)
+                        val litCount = if (mins > 0) (ratio * segCount).roundToInt().coerceIn(1, segCount) else 0
+                        val r = CornerRadius(2.dp.toPx(), 2.dp.toPx())
+                        for (s in 0 until segCount) {
+                            val ledColor = when {
+                                s >= litCount -> Color.White.copy(alpha = 0.06f)
+                                s >= 14 -> YandexColors.Yellow
+                                s >= 8 -> YandexColors.WavePink
+                                else -> YandexColors.WaveCyan
+                            }
+                            drawRoundRect(
+                                color = ledColor,
+                                topLeft = Offset(s * (sw + gap), 0f),
+                                size = Size(sw, size.height),
+                                cornerRadius = r
+                            )
+                        }
+                    }
+
+                    Text(
+                        text = "$mins м",
+                        color = if (isSelected) YandexColors.Yellow else YandexColors.TextPrimary,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum"),
+                        textAlign = TextAlign.End,
+                        modifier = Modifier.width(38.dp)
+                    )
+                    Text(
+                        text = "$pct%",
+                        color = YandexColors.TextMuted,
+                        fontSize = 10.sp,
+                        style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum"),
+                        textAlign = TextAlign.End,
+                        modifier = Modifier.width(28.dp)
+                    )
+                }
+            }
         }
     }
 }
@@ -1238,7 +1512,7 @@ fun HourlyActivityCard(
     val maxVal = (hourlyMinutes.maxOrNull() ?: 0)
     val safeMax = maxVal.coerceAtLeast(1)
     val defaultPeakHour = remember(hourlyMinutes) {
-        if (maxVal > 0) hourlyMinutes.indices.maxByOrNull { hourlyMinutes[it] } ?: -1 else -1
+        if (maxVal > 0) hourlyMinutes.indices.maxByOrNull { hourlyMinutes[it] } ?: 0 else 0
     }
     var selectedHour by remember(hourlyMinutes) { mutableIntStateOf(defaultPeakHour) }
 
@@ -1248,12 +1522,21 @@ fun HourlyActivityCard(
         Triple("День", dayParts.dayMinutes, YandexColors.WaveCyan),
         Triple("Вечер", dayParts.eveningMinutes, YandexColors.Yellow)
     )
+    val hourRanges = listOf(0..5, 6..11, 12..17, 18..23)
+
+    fun colorForHour(hour: Int): Color = when (hour) {
+        in 6..11 -> YandexColors.WaveEmerald
+        in 12..17 -> YandexColors.WaveCyan
+        in 18..23 -> YandexColors.Yellow
+        else -> YandexColors.WaveViolet
+    }
 
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(22.dp))
-            .background(YandexColors.Surface)
+            .clip(RoundedCornerShape(24.dp))
+            .background(Color(0xFF13131A))
+            .border(0.9.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(24.dp))
             .padding(18.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
@@ -1269,7 +1552,7 @@ fun HourlyActivityCard(
                     color = YandexColors.TextPrimary
                 )
                 Text(
-                    text = "Нажми на столбец, чтобы увидеть точный час",
+                    text = "Нажми на циферблат или время суток",
                     color = YandexColors.TextSecondary,
                     fontSize = 11.sp
                 )
@@ -1290,17 +1573,195 @@ fun HourlyActivityCard(
             }
         }
 
-        // 4 crisp time-of-day tiles
+        // Interactive 24-Hour Turntable Clock & Polar Sound-Wave Radar
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(228.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Box(
+                modifier = Modifier.size(214.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Canvas(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .pointerInput(hourlyMinutes) {
+                            detectTapGestures { offset ->
+                                val cx = size.width / 2f
+                                val cy = size.height / 2f
+                                val dx = offset.x - cx
+                                val dy = offset.y - cy
+                                val rawDeg = (atan2(dy.toDouble(), dx.toDouble()) * 180.0 / PI).toFloat()
+                                val fromTopDeg = ((rawDeg + 90f) % 360f + 360f) % 360f
+                                val picked = ((fromTopDeg / 15f).roundToInt()) % 24
+                                selectedHour = picked
+                            }
+                        }
+                ) {
+                    val cx = size.width / 2f
+                    val cy = size.height / 2f
+                    val center = Offset(cx, cy)
+                    val outerR = size.minDimension * 0.43f
+                    val innerR = size.minDimension * 0.19f
+                    val spanR = outerR - innerR
+
+                    // Dark vinyl platter concentric groove rings
+                    drawCircle(color = Color(0xFF0B0B10), radius = outerR + 6.dp.toPx(), center = center)
+                    listOf(0.35f, 0.68f, 1.0f).forEach { frac ->
+                        drawCircle(
+                            color = Color.White.copy(alpha = if (frac == 1.0f) 0.14f else 0.06f),
+                            radius = innerR + spanR * frac,
+                            center = center,
+                            style = Stroke(width = 0.8.dp.toPx())
+                        )
+                    }
+
+                    // 4 subtle quadrant arcs marking Night/Morning/Day/Evening
+                    val quadArcD = (outerR + 8.dp.toPx()) * 2f
+                    val quadTopLeft = Offset(cx - (outerR + 8.dp.toPx()), cy - (outerR + 8.dp.toPx()))
+                    val quadSize = Size(quadArcD, quadArcD)
+                    listOf(
+                        -90f to YandexColors.WaveViolet,
+                        0f to YandexColors.WaveEmerald,
+                        90f to YandexColors.WaveCyan,
+                        180f to YandexColors.Yellow
+                    ).forEach { (startA, qCol) ->
+                        drawArc(
+                            color = qCol.copy(alpha = 0.45f),
+                            startAngle = startA + 3f,
+                            sweepAngle = 84f,
+                            useCenter = false,
+                            topLeft = quadTopLeft,
+                            size = quadSize,
+                            style = Stroke(width = 2.6.dp.toPx(), cap = StrokeCap.Round)
+                        )
+                    }
+
+                    // Compute 24 polar points (00:00 at top, clockwise)
+                    val pts = (0 until 24).map { h ->
+                        val mins = hourlyMinutes.getOrElse(h) { 0 }
+                        val ratio = if (maxVal > 0) (mins.toFloat() / safeMax.toFloat()).coerceIn(0.05f, 1f) else 0.05f
+                        val r = innerR + spanR * ratio
+                        val rad = ((h * 15f - 90f) * PI / 180.0).toFloat()
+                        Offset(cx + cos(rad) * r, cy + sin(rad) * r)
+                    }
+
+                    // Smooth closed polar radar polygon
+                    val polyPath = Path().apply {
+                        val firstMid = Offset((pts.last().x + pts.first().x) / 2f, (pts.last().y + pts.first().y) / 2f)
+                        moveTo(firstMid.x, firstMid.y)
+                        for (i in 0 until 24) {
+                            val cur = pts[i]
+                            val next = pts[(i + 1) % 24]
+                            val mid = Offset((cur.x + next.x) / 2f, (cur.y + next.y) / 2f)
+                            quadraticTo(cur.x, cur.y, mid.x, mid.y)
+                        }
+                        close()
+                    }
+                    drawPath(
+                        path = polyPath,
+                        brush = Brush.radialGradient(
+                            colors = listOf(
+                                colorForHour(selectedHour).copy(alpha = 0.48f),
+                                YandexColors.WaveCyan.copy(alpha = 0.22f),
+                                Color.Transparent
+                            ),
+                            center = center,
+                            radius = outerR
+                        )
+                    )
+                    drawPath(
+                        path = polyPath,
+                        color = colorForHour(selectedHour).copy(alpha = 0.85f),
+                        style = Stroke(width = 1.8.dp.toPx())
+                    )
+
+                    // 24 radial spokes & stylus needle to selectedHour
+                    (0 until 24).forEach { h ->
+                        val rad = ((h * 15f - 90f) * PI / 180.0).toFloat()
+                        val isSel = h == selectedHour
+                        val mins = hourlyMinutes.getOrElse(h) { 0 }
+                        val sStart = Offset(cx + cos(rad) * innerR, cy + sin(rad) * innerR)
+                        drawLine(
+                            color = when {
+                                isSel -> Color.White
+                                mins > 0 -> colorForHour(h).copy(alpha = 0.65f)
+                                else -> Color.White.copy(alpha = 0.08f)
+                            },
+                            start = sStart,
+                            end = pts[h],
+                            strokeWidth = if (isSel) 2.6.dp.toPx() else 1.4.dp.toPx(),
+                            cap = StrokeCap.Round
+                        )
+                    }
+
+                    // Active dot + outer glow
+                    val selPt = pts[selectedHour.coerceIn(0, 23)]
+                    val selCol = colorForHour(selectedHour)
+                    drawCircle(color = selCol.copy(alpha = 0.32f), radius = 8.dp.toPx(), center = selPt)
+                    drawCircle(color = Color.White, radius = 4.dp.toPx(), center = selPt)
+
+                    // Center vinyl label circle
+                    drawCircle(color = Color(0xFF1A1A24), radius = innerR - 2.dp.toPx(), center = center)
+                    drawCircle(
+                        color = selCol.copy(alpha = 0.65f),
+                        radius = innerR - 2.dp.toPx(),
+                        center = center,
+                        style = Stroke(width = 1.4.dp.toPx())
+                    )
+                }
+
+                // Cardinal hour markers
+                Text("00", color = YandexColors.TextMuted, fontSize = 10.sp, fontWeight = FontWeight.Bold, modifier = Modifier.align(Alignment.TopCenter))
+                Text("06", color = YandexColors.TextMuted, fontSize = 10.sp, fontWeight = FontWeight.Bold, modifier = Modifier.align(Alignment.CenterEnd))
+                Text("12", color = YandexColors.TextMuted, fontSize = 10.sp, fontWeight = FontWeight.Bold, modifier = Modifier.align(Alignment.BottomCenter))
+                Text("18", color = YandexColors.TextMuted, fontSize = 10.sp, fontWeight = FontWeight.Bold, modifier = Modifier.align(Alignment.CenterStart))
+
+                // Center vinyl readout
+                val selMins = hourlyMinutes.getOrElse(selectedHour) { 0 }
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text(
+                        text = "%02d:00".format(selectedHour),
+                        color = Color.White,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Black,
+                        style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum")
+                    )
+                    Text(
+                        text = "$selMins мин",
+                        color = colorForHour(selectedHour),
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                        style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum")
+                    )
+                }
+            }
+        }
+
+        // 4 clickable time-of-day quadrant tiles
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            dayPartItems.forEach { (label, mins, color) ->
+            dayPartItems.forEachIndexed { idx, (label, mins, color) ->
+                val range = hourRanges[idx]
+                val isActive = selectedHour in range
                 Column(
                     modifier = Modifier
                         .weight(1f)
                         .clip(RoundedCornerShape(12.dp))
-                        .background(YandexColors.SurfaceElevated)
+                        .background(if (isActive) color.copy(alpha = 0.16f) else YandexColors.SurfaceElevated)
+                        .border(
+                            0.8.dp,
+                            if (isActive) color.copy(alpha = 0.55f) else Color.Transparent,
+                            RoundedCornerShape(12.dp)
+                        )
+                        .clickable {
+                            val bestInRange = range.maxByOrNull { hourlyMinutes.getOrElse(it) { 0 } } ?: range.first
+                            selectedHour = bestInRange
+                        }
                         .padding(horizontal = 8.dp, vertical = 8.dp),
                     verticalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
@@ -1316,7 +1777,7 @@ fun HourlyActivityCard(
                         )
                         Text(
                             text = label,
-                            color = YandexColors.TextSecondary,
+                            color = if (isActive) Color.White else YandexColors.TextSecondary,
                             fontSize = 10.sp,
                             fontWeight = FontWeight.Medium,
                             maxLines = 1
@@ -1324,97 +1785,13 @@ fun HourlyActivityCard(
                     }
                     Text(
                         text = "$mins мин",
-                        color = YandexColors.TextPrimary,
-                        fontSize = 13.sp,
+                        color = if (isActive) color else YandexColors.TextPrimary,
+                        fontSize = 12.sp,
                         fontWeight = FontWeight.ExtraBold,
+                        style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum"),
                         maxLines = 1
                     )
                 }
-            }
-        }
-
-        if (selectedHour in 0..23 && maxVal > 0) {
-            val mins = hourlyMinutes.getOrElse(selectedHour) { 0 }
-            val nextH = (selectedHour + 1) % 24
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(YandexColors.SurfaceElevated)
-                    .padding(horizontal = 12.dp, vertical = 7.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "%02d:00 – %02d:00".format(selectedHour, nextH),
-                    color = YandexColors.TextPrimary,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Bold
-                )
-                Text(
-                    text = "$mins мин прослушивания",
-                    color = YandexColors.Yellow,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Bold
-                )
-            }
-        }
-
-        // Interactive 24-hour vertical histogram (00..23)
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(94.dp),
-            horizontalArrangement = Arrangement.spacedBy(3.dp),
-            verticalAlignment = Alignment.Bottom
-        ) {
-            (0 until 24).forEach { hour ->
-                val mins = hourlyMinutes.getOrElse(hour) { 0 }
-                val ratio = if (maxVal > 0) (mins.toFloat() / safeMax.toFloat()).coerceIn(0.06f, 1f) else 0.06f
-                val isSelected = selectedHour == hour
-                val baseColor = when (hour) {
-                    in 6..11 -> YandexColors.WaveEmerald
-                    in 12..17 -> YandexColors.WaveCyan
-                    in 18..22 -> YandexColors.Yellow
-                    else -> YandexColors.WaveViolet
-                }
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxHeight()
-                        .clickable { selectedHour = hour },
-                    contentAlignment = Alignment.BottomCenter
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height((84f * ratio).dp)
-                            .clip(RoundedCornerShape(topStart = 4.dp, topEnd = 4.dp))
-                            .background(
-                                when {
-                                    mins == 0 -> Color.White.copy(alpha = if (isSelected) 0.22f else 0.07f)
-                                    isSelected -> baseColor
-                                    else -> baseColor.copy(alpha = 0.72f)
-                                }
-                            )
-                            .then(
-                                if (isSelected) Modifier.border(
-                                    1.dp,
-                                    Color.White.copy(alpha = 0.85f),
-                                    RoundedCornerShape(topStart = 4.dp, topEnd = 4.dp)
-                                ) else Modifier
-                            )
-                    )
-                }
-            }
-        }
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            listOf("00:00", "06:00", "12:00", "18:00", "23:00").forEach { lbl ->
-                Text(text = lbl, color = YandexColors.TextMuted, fontSize = 11.sp)
             }
         }
     }
