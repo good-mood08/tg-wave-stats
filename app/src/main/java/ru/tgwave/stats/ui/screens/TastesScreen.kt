@@ -51,8 +51,11 @@ import ru.tgwave.stats.domain.PeriodReport
 import ru.tgwave.stats.ui.MainUiState
 import ru.tgwave.stats.ui.components.ArtworkImage
 import ru.tgwave.stats.ui.components.CrispProgressBar
+import ru.tgwave.stats.ui.components.EraTimelineBridgeCard
 import ru.tgwave.stats.ui.components.HourlyActivityCard
-import ru.tgwave.stats.ui.components.ReleaseErasCard
+import ru.tgwave.stats.ui.components.PeriodLeadersDuoCard
+import ru.tgwave.stats.ui.components.RepeatAndDiscoveryRow
+import ru.tgwave.stats.ui.components.TasteAuraHeroCard
 import ru.tgwave.stats.ui.components.TasteBalanceGauge
 import ru.tgwave.stats.ui.theme.YandexColors
 import java.time.LocalDate
@@ -62,9 +65,11 @@ import kotlin.math.roundToInt
 fun TastesScreen(
     state: MainUiState,
     onSelectFilter: (PeriodFilter) -> Unit,
+    onOpenArtist: (String) -> Unit = {},
     onOpenGenre: (String) -> Unit,
     onOpenTrack: (String, String) -> Unit,
     onOpenArtistsChart: () -> Unit,
+    onOpenYearsChart: () -> Unit = {},
     onOpenWrapped: () -> Unit
 ) {
     val report = state.report
@@ -104,12 +109,33 @@ fun TastesScreen(
             )
         }
 
-        // Musical Persona showcase at the top as a clear visual identity header
+        // Yandex Music-style multi-radial Genre Taste Aura hero card
         item {
-            PersonaShowcaseCard(
+            TasteAuraHeroCard(
                 report = report,
                 onOpenWrapped = onOpenWrapped
             )
+        }
+
+        if (report.topArtists.isNotEmpty() || report.topTracks.isNotEmpty()) {
+            item {
+                PeriodLeadersDuoCard(
+                    topArtist = report.topArtists.firstOrNull(),
+                    topTrack = report.topTracks.firstOrNull(),
+                    onOpenArtist = onOpenArtist,
+                    onOpenTrack = onOpenTrack
+                )
+            }
+            item {
+                RepeatAndDiscoveryRow(
+                    topTracks = report.topTracks,
+                    topArtists = report.topArtists,
+                    newArtistsCount = report.newArtistsCount,
+                    streakDays = report.streakDays,
+                    onOpenTrack = onOpenTrack,
+                    onOpenArtists = onOpenArtistsChart
+                )
+            }
         }
 
         item {
@@ -120,15 +146,11 @@ fun TastesScreen(
         }
 
         item {
-            ReleaseErasCard(
+            EraTimelineBridgeCard(
+                averageYear = report.averageReleaseYear,
                 decadeStats = report.decadeStats,
                 releaseYearStats = report.releaseYearStats,
-                averageYear = report.averageReleaseYear,
-                oldestTrackLabel = report.oldestTrackLabel,
-                newestTrackLabel = report.newestTrackLabel,
-                oldestTrack = report.oldestTrack,
-                newestTrack = report.newestTrack,
-                onOpenTrack = onOpenTrack
+                onOpenYearsChart = onOpenYearsChart
             )
         }
 

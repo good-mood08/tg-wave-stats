@@ -29,7 +29,7 @@ object BackgroundJobs {
         if (scheduler.getPendingJob(JOB_ID_WATCHDOG) != null) return
         val component = ComponentName(appCtx, ListenerWatchdogJobService::class.java)
         val info = JobInfo.Builder(JOB_ID_WATCHDOG, component)
-            .setPeriodic(30L * 60_000L)
+            .setPeriodic(6L * 60L * 60_000L)
             .setPersisted(true)
             .build()
         runCatching { scheduler.schedule(info) }

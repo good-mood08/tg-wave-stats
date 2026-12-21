@@ -173,7 +173,7 @@ fun hasRecordAudioPermission(context: Context): Boolean {
     ) == PackageManager.PERMISSION_GRANTED
 }
 
-private fun detectOutputLatencyMs(context: Context): Float {
+fun detectOutputLatencyMs(context: Context): Float {
     val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return 35f
     val devices = runCatching { am.getDevices(AudioManager.GET_DEVICES_OUTPUTS) }.getOrNull() ?: return 35f
     val isBluetooth = devices.any { dev ->
@@ -321,17 +321,17 @@ fun rememberLiveBeatFrame(
                 val bandTargets = FloatArray(12)
                 var globalRef = 4.0f
 
-                // 20ms hop -> 200 samples = 4.0 seconds of onset strength history
-                val hopMs = 20f
-                val ossCap = 200
+                // 33ms hop (~30Hz) -> 120 samples = ~4.0 seconds of onset strength history
+                val hopMs = 33f
+                val ossCap = 120
                 val ossRing = FloatArray(ossCap)
                 var ossHead = 0
                 var ossCount = 0
                 val ossLinear = FloatArray(ossCap)
                 val ossDemeaned = FloatArray(ossCap)
 
-                val minLag = 17 // 340ms -> ~176 BPM
-                val maxLag = 42 // 840ms -> ~71 BPM
+                val minLag = 10 // 330ms -> ~181 BPM
+                val maxLag = 26 // 858ms -> ~70 BPM
                 val lagScores = FloatArray(maxLag - minLag + 1)
 
                 var bpmPrior: Float? = trackBpm?.toFloat()
@@ -480,7 +480,7 @@ fun rememberLiveBeatFrame(
                     }
 
                     tickCount++
-                    if (tickCount % 12 == 0 && ossCount >= 75) {
+                    if (tickCount % 8 == 0 && ossCount >= 45) {
                         val oldestStart = (ossHead - ossCount + ossCap) % ossCap
                         var meanOss = 0f
                         for (i in 0 until ossCount) {
@@ -596,7 +596,7 @@ fun rememberLiveBeatFrame(
                     }
 
                     val elapsed = SystemClock.elapsedRealtime() - loopStartMs
-                    val sleepMs = (20L - elapsed).coerceIn(4L, 20L)
+                    val sleepMs = (33L - elapsed).coerceIn(6L, 33L)
                     delay(sleepMs)
                 }
             } catch (_: Throwable) {

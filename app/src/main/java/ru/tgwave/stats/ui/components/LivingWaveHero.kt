@@ -110,8 +110,9 @@ fun YandexWaveHero(
         label = "secondaryGlow"
     )
 
-    val kickEnergy = if (isPlaying) beat.kick else 0f
-    val snareEnergy = if (isPlaying) (beat.snare * 0.7f + beat.mid * 0.3f).coerceIn(0f, 1f) else 0f
+    val liveFft = isPlaying && beat.isLiveAudioFft
+    val kickEnergy = if (liveFft) beat.kick * 0.8f else 0f
+    val snareEnergy = if (liveFft) (beat.snare * 0.7f + beat.mid * 0.3f).coerceIn(0f, 1f) * 0.8f else 0f
 
     Box(
         modifier = modifier

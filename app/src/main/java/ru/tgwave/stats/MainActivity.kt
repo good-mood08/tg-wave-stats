@@ -70,6 +70,8 @@ import ru.tgwave.stats.ui.components.ArtworkFullscreenOverlay
 import ru.tgwave.stats.ui.components.ArtworkImage
 import ru.tgwave.stats.ui.components.FullscreenArtworkRequest
 import ru.tgwave.stats.ui.components.KaraokeLyricsOverlay
+import ru.tgwave.stats.ui.components.RecognitionAssistantOverlay
+import ru.tgwave.stats.ui.components.RecognitionTarget
 import ru.tgwave.stats.ui.components.LocalArtworkViewer
 import ru.tgwave.stats.ui.components.YandexBottomBar
 import ru.tgwave.stats.ui.components.YandexMiniPlayerBar
@@ -105,6 +107,59 @@ class MainActivity : ComponentActivity() {
         super.onStop()
     }
 
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleShareIntent(intent)
+    }
+
+    private fun handleShareIntent(intent: Intent?) {
+        if (intent?.action != Intent.ACTION_SEND) return
+        val type = intent.type ?: return
+        if (!type.startsWith("text/")) return
+        val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT)?.trim().orEmpty()
+        if (sharedText.isBlank()) return
+        val parsed = parseShazamShareText(sharedText) ?: return
+        viewModel.handleExternalSharedTrack(parsed.first, parsed.second)
+        intent.action = null
+    }
+
+    private fun parseShazamShareText(raw: String): Pair<String, String>? {
+        val text = raw
+            .replace(Regex("https?://\\S+"), "")
+            .replace('\n', ' ')
+            .replace(Regex("\\s{2,}"), " ")
+            .trim()
+        if (text.isBlank()) return null
+
+        val patterns = listOf(
+            // RU: "Я использую Shazam, чтобы найти <Title> исполнителя <Artist>."
+            Regex("(?i)(?:использую\\s+shazam[^\\p{L}]*?(?:найти|узнать)|мое\\s+открытие\\s+на\\s+shazam:?|открыл[а]?\\s+в\\s+shazam:?)\\s+(.+?)\\s+(?:исполнителя|от|—|–|-)\\s+(.+?)\\.?$"),
+            // RU: "Послушай <Title> от <Artist>"
+            Regex("(?i)послушай\\s+(.+?)\\s+от\\s+(.+?)\\.?$"),
+            // EN: "I used Shazam to discover <Title> by <Artist>."
+            Regex("(?i)(?:used\\s+shazam\\s+to\\s+discover|listen\\s+to|check\\s+out)\\s+(.+?)\\s+by\\s+(.+?)\\.?$")
+        )
+        for (p in patterns) {
+            val m = p.find(text)
+            if (m != null) {
+                val title = m.groupValues[1].trim().trim('"', '«', '»', '.', ' ')
+                val artist = m.groupValues[2].trim().trim('"', '«', '»', '.', ' ')
+                if (title.isNotBlank() && artist.isNotBlank()) return artist to title
+            }
+        }
+        // Fallback: "Artist — Title" or "Artist - Title"
+        val sep = Regex("\\s+[—–\\-]\\s+").find(text)
+        if (sep != null) {
+            val left = text.substring(0, sep.range.first).trim()
+            val right = text.substring(sep.range.last + 1).trim().trimEnd('.')
+            if (left.length in 2..80 && right.length in 2..100) {
+                return left to right
+            }
+        }
+        return null
+    }
+
     override fun onResume() {
         super.onResume()
         viewModel.refreshPermissions()
@@ -116,6 +171,7 @@ class MainActivity : ComponentActivity() {
             statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
         )
+        handleShareIntent(intent)
 
         setContent {
             TGWaveTheme {
@@ -144,12 +200,13 @@ class MainActivity : ComponentActivity() {
                     state.activeDetail == null &&
                     liveNowPlaying != null &&
                     !(state.selectedTab == AppTab.WAVE && isHomeHeroVisible)
-                val isBeatVisuallyNeeded = !state.showWrappedStories && (
-                    isLyricsOnLiveTrack ||
+                val isBeatVisuallyNeeded = !state.showWrappedStories &&
+                    state.recognitionTarget is RecognitionTarget.Hidden &&
+                    !state.lyricsUi.visible && (
                         isDetailOnLiveTrack ||
-                        (state.activeDetail == null && state.selectedTab == AppTab.WAVE && isHomeHeroVisible) ||
-                        isMiniBarVisible
-                    )
+                            (state.activeDetail == null && state.selectedTab == AppTab.WAVE && isHomeHeroVisible)
+                        )
+                val shazamCatch by viewModel.shazamCatch.collectAsState()
                 val liveBeat = rememberLiveBeatFrame(
                     isPlaying = liveNowPlaying?.isPlaying == true,
                     positionMs = liveNowPlaying?.positionMs ?: 0L,
@@ -248,6 +305,9 @@ class MainActivity : ComponentActivity() {
                                     onOpenLiveTrack = viewModel::openLiveTrack,
                                     onOpenLiveLyrics = viewModel::openLiveLyrics,
                                     onOpenDate = viewModel::openDateEvents,
+                                    onDeleteEvent = viewModel::deleteEvent,
+                                    onDeleteTrack = viewModel::deleteTrack,
+                                    onDeleteArtist = viewModel::deleteArtist,
                                     onHeroVisibilityChanged = { isHomeHeroVisible = it }
                                 )
                                 AppTab.CHARTS -> ChartsScreen(
@@ -260,9 +320,11 @@ class MainActivity : ComponentActivity() {
                                 AppTab.TASTES -> TastesScreen(
                                     state = state,
                                     onSelectFilter = viewModel::selectFilter,
+                                    onOpenArtist = viewModel::openArtist,
                                     onOpenGenre = viewModel::openGenre,
                                     onOpenTrack = viewModel::openTrack,
                                     onOpenArtistsChart = { viewModel.openCharts(ChartSection.ARTISTS) },
+                                    onOpenYearsChart = { viewModel.openCharts(ChartSection.YEARS) },
                                     onOpenWrapped = viewModel::openWrappedStories
                                 )
                                 AppTab.SETTINGS -> SettingsScreen(
@@ -277,6 +339,7 @@ class MainActivity : ComponentActivity() {
                                     onApplyBatchAiResponse = viewModel::applyBatchAiResponse,
                                     onSnapshotUnresolvedPool = viewModel::snapshotUnresolvedPool,
                                     onDismissUnresolvedTrack = viewModel::dismissUnresolvedTrack,
+                                    onOpenBatchRecognition = viewModel::openBatchRecognition,
                                     onRebindService = viewModel::rebindListenerService,
                                     onRefreshEnrichments = viewModel::refreshEnrichments,
                                     onExportCsv = { viewModel.exportCsv(this@MainActivity) },
@@ -296,6 +359,7 @@ class MainActivity : ComponentActivity() {
                         is DetailScreenState.Artist -> ArtistDetailScreen(
                             detail = detail.report,
                             periodLabel = detail.periodLabel,
+                            onDeleteArtist = viewModel::deleteArtist,
                             onBack = viewModel::popDetail,
                             onOpenGenre = viewModel::openGenre,
                             onOpenTrack = viewModel::openTrack
@@ -331,6 +395,18 @@ class MainActivity : ComponentActivity() {
                             },
                             isBusy = state.isBusy,
                             onRefreshTrackInfo = viewModel::refreshSingleTrack,
+                            onOpenTrackRecognition = { d ->
+                                viewModel.openTrackRecognition(
+                                    primaryArtist = d.primaryArtist,
+                                    displayArtist = d.artistName,
+                                    title = d.title,
+                                    genre = d.genre,
+                                    releaseYear = d.releaseYear,
+                                    durationMs = d.recentPlays.firstOrNull { it.durationMs > 0L }?.durationMs ?: 0L,
+                                    reopenLyricsAfter = false
+                                )
+                            },
+                            onDeleteTrack = viewModel::deleteTrack,
                             onBack = viewModel::popDetail,
                             onOpenArtist = viewModel::openArtist,
                             onOpenGenre = viewModel::openGenre
@@ -402,10 +478,47 @@ class MainActivity : ComponentActivity() {
                                     )
                                 }
                             },
+                            onOpenRecognitionAssistant = {
+                                viewModel.openTrackRecognition(
+                                    primaryArtist = ru.tgwave.stats.domain.TelegramMetadataCleaner.extractPrimaryArtist(lyr.artist),
+                                    displayArtist = lyr.artist,
+                                    title = lyr.title,
+                                    genre = ru.tgwave.stats.domain.GenreMapper.DEFAULT_TG_GENRE,
+                                    releaseYear = null,
+                                    durationMs = lyr.durationMs,
+                                    reopenLyricsAfter = true
+                                )
+                            },
+                            onPasteCustomLyrics = viewModel::pasteCustomLyrics,
                             onRetry = viewModel::retryLyrics,
                             onClose = viewModel::closeLyrics
                         )
                     }
+
+                    RecognitionAssistantOverlay(
+                        target = state.recognitionTarget,
+                        unresolvedItems = state.unresolvedTracks,
+                        shazamCatch = shazamCatch,
+                        isBusy = state.isBusy,
+                        onStartShazamWatch = viewModel::startShazamWatch,
+                        onStopShazamWatch = viewModel::stopShazamWatch,
+                        onSearchByLyrics = { q -> viewModel.searchTrackByLyrics(q) },
+                        onApplySingleEdit = { oldPrimary, oldTitle, newArtist, newTitle, newGenre, newYear, reopenLyrics ->
+                            viewModel.saveManualTrackEdit(
+                                oldPrimaryArtist = oldPrimary,
+                                oldTitle = oldTitle,
+                                newArtist = newArtist,
+                                newTitle = newTitle,
+                                newGenre = newGenre,
+                                newReleaseYear = newYear,
+                                reopenLyricsAfter = reopenLyrics
+                            )
+                        },
+                        onSnapshotUnresolvedPool = viewModel::snapshotUnresolvedPool,
+                        onApplyBatchResponse = viewModel::applyBatchAiResponse,
+                        onDismissUnresolvedTrack = viewModel::dismissUnresolvedTrack,
+                        onClose = viewModel::closeRecognitionAssistant
+                    )
 
                     ArtworkFullscreenOverlay(
                         request = fullscreenArtwork,

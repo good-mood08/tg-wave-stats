@@ -148,6 +148,9 @@ class StatsRepository private constructor(context: Context) {
         notifyChanged()
     }
 
+    fun findTrackOverride(artist: String, title: String): TrackOverrideRecord? =
+        db.getTrackOverride(artist, title)
+
     fun recordOrContinuePlay(
         title: String,
         primaryArtist: String,
@@ -165,9 +168,15 @@ class StatsRepository private constructor(context: Context) {
         enrichedBpm: Int? = null,
         notifyUi: Boolean = true
     ): Pair<Long, Long> {
+        val ov = db.getTrackOverride(primaryArtist, title)
+            ?: db.getTrackOverride(artistsDisplay, title)
+        val effTitle = ov?.targetTitle ?: title
+        val effPrimaryArtist = ov?.targetPrimaryArtist ?: primaryArtist
+        val effArtistsDisplay = ov?.targetArtistsDisplay ?: artistsDisplay
+
         val continuable = db.findContinuableEvent(
-            primaryArtist = primaryArtist,
-            title = title,
+            primaryArtist = effPrimaryArtist,
+            title = effTitle,
             playedAtEpochMs = playedAtEpochMs,
             durationMs = durationMs,
             startPositionMs = startPositionMs
@@ -182,46 +191,56 @@ class StatsRepository private constructor(context: Context) {
             return existingId to prevListenedMs
         }
 
-        val initialGenre = enrichedGenre?.takeIf { it.isNotBlank() }
-            ?: GenreMapper.inferGenreFromText(primaryArtist, title)
-        val initialCover = enrichedCoverUrl?.takeIf { it.isNotBlank() } ?: localCoverUri
+        val initialGenre = ov?.genre?.takeIf { it.isNotBlank() }
+            ?: enrichedGenre?.takeIf { it.isNotBlank() }
+            ?: GenreMapper.inferGenreFromText(effPrimaryArtist, effTitle)
+        val initialCover = ov?.coverUrl?.takeIf { it.isNotBlank() }
+            ?: enrichedCoverUrl?.takeIf { it.isNotBlank() }
+            ?: localCoverUri
+        val initialArtistImg = ov?.artistImageUrl?.takeIf { it.isNotBlank() } ?: enrichedArtistImageUrl
+        val initialYear = ov?.releaseYear ?: enrichedReleaseYear
+        val initialBpm = ov?.bpm ?: enrichedBpm
         val id = db.insertEvent(
             ListeningEvent(
-                title = title,
-                primaryArtist = primaryArtist,
-                artistsDisplay = artistsDisplay,
+                title = effTitle,
+                primaryArtist = effPrimaryArtist,
+                artistsDisplay = effArtistsDisplay,
                 genre = initialGenre,
                 durationMs = durationMs,
                 listenedMs = listenedMs,
                 playedAtEpochMs = playedAtEpochMs,
                 sourcePackage = sourcePackage,
                 coverUrl = initialCover,
-                artistImageUrl = enrichedArtistImageUrl,
-                releaseYear = enrichedReleaseYear,
-                bpm = enrichedBpm,
+                artistImageUrl = initialArtistImg,
+                releaseYear = initialYear,
+                bpm = initialBpm,
                 isDemo = false
-            )
+            ),
+            manualOverride = ov != null
         )
         if (notifyUi) notifyChanged()
-        scope.launch {
-            val enriched = enricher.enrich(primaryArtist, title)
-            if (enriched.wasOffline) {
-                BackgroundJobs.scheduleOfflineSync(appContext)
-                return@launch
+        if (ov == null || ov.coverUrl.isNullOrBlank()) {
+            scope.launch {
+                val enriched = enricher.enrich(effPrimaryArtist, effTitle)
+                if (enriched.wasOffline) {
+                    BackgroundJobs.scheduleOfflineSync(appContext)
+                    return@launch
+                }
+                db.updateEventsEnrichment(
+                    primaryArtist = effPrimaryArtist,
+                    title = effTitle,
+                    genre = enriched.genre,
+                    coverUrl = enriched.coverUrl,
+                    artistImageUrl = enriched.artistImageUrl,
+                    canonicalArtist = enriched.canonicalArtist,
+                    canonicalTitle = enriched.canonicalTitle,
+                    releaseYear = enriched.releaseYear,
+                    bpm = enriched.bpm,
+                    forceCanonicalUpdate = enriched.isVerified && ov == null,
+                    allowManualOverrideRefresh = ov != null
+                )
+                if (notifyUi) notifyChanged()
             }
-            db.updateEventsEnrichment(
-                primaryArtist = primaryArtist,
-                title = title,
-                genre = enriched.genre,
-                coverUrl = enriched.coverUrl,
-                artistImageUrl = enriched.artistImageUrl,
-                canonicalArtist = enriched.canonicalArtist,
-                canonicalTitle = enriched.canonicalTitle,
-                releaseYear = enriched.releaseYear,
-                bpm = enriched.bpm,
-                forceCanonicalUpdate = enriched.isVerified
-            )
-            if (notifyUi) notifyChanged()
         }
         return id to 0L
     }
@@ -240,6 +259,9 @@ class StatsRepository private constructor(context: Context) {
         durationMs: Long = 0L,
         forceRefresh: Boolean = false
     ): TrackLyrics? = lyricsRepo.getLyrics(artist, title, durationMs, forceRefresh)
+
+    fun saveCustomLyrics(artist: String, title: String, rawText: String): TrackLyrics? =
+        lyricsRepo.saveCustomLyrics(artist, title, rawText)
 
     suspend fun searchLyricsBySnippet(snippet: String): List<LyricsSearchHit> =
         lyricsRepo.searchBySnippet(snippet)
@@ -263,7 +285,7 @@ class StatsRepository private constructor(context: Context) {
     ): Triple<Int, Int, Int> {
         val parsed = BatchAiPromptHelper.parseResponse(rawResponse)
         if (parsed.isEmpty()) return Triple(0, 0, pool.size)
-        val toEnrich = mutableListOf<Pair<String, String>>()
+        val toEnrich = mutableListOf<BatchEnrichEntry>()
         var applied = 0
         for (item in parsed) {
             if (item.id !in 1..pool.size) continue
@@ -280,34 +302,53 @@ class StatsRepository private constructor(context: Context) {
                 artistImageUrl = null,
                 bpm = null
             )
-            toEnrich.add(item.artist to item.title)
+            toEnrich.add(BatchEnrichEntry(src, item.artist, item.title, bestGenre, item.releaseYear))
             applied++
         }
         if (applied > 0) {
             notifyChanged()
             scope.launch {
                 var enrichedAny = false
-                for ((newArtist, newTitle) in toEnrich) {
+                for ((src, newArtist, newTitle, genre, year) in toEnrich) {
                     val found = runCatching {
-                        enricher.lookupByExactArtistAndTitle(newArtist, newTitle)
+                        enricher.enrich(newArtist, newTitle, forceRefresh = true, allowAiFallback = false)
                     }.getOrNull() ?: continue
                     if (found.wasOffline) break
-                    if (!found.coverUrl.isNullOrBlank() || !found.artistImageUrl.isNullOrBlank() || found.bpm != null || found.releaseYear != null) {
-                        db.updateEventsEnrichment(
-                            primaryArtist = ru.tgwave.stats.domain.TelegramMetadataCleaner.extractPrimaryArtist(newArtist),
-                            title = newTitle,
-                            genre = found.genre,
+                    val resolvedArtist = if (found.isVerified && !found.canonicalArtist.isNullOrBlank()) {
+                        found.canonicalArtist
+                    } else newArtist
+                    val resolvedTitle = if (found.isVerified && !found.canonicalTitle.isNullOrBlank()) {
+                        found.canonicalTitle
+                    } else newTitle
+                    val resolvedGenre = if (found.genre.isNotBlank() && found.genre != GenreMapper.DEFAULT_TG_GENRE) {
+                        found.genre
+                    } else genre
+                    val resolvedYear = found.releaseYear ?: year
+                    db.applyManualTrackOverride(
+                        oldPrimaryArtist = src.primaryArtist,
+                        oldTitle = src.title,
+                        newArtist = resolvedArtist,
+                        newTitle = resolvedTitle,
+                        newGenre = resolvedGenre,
+                        newReleaseYear = resolvedYear,
+                        coverUrl = found.coverUrl,
+                        artistImageUrl = found.artistImageUrl,
+                        bpm = found.bpm
+                    )
+                    if (resolvedArtist != newArtist || resolvedTitle != newTitle) {
+                        db.applyManualTrackOverride(
+                            oldPrimaryArtist = newArtist,
+                            oldTitle = newTitle,
+                            newArtist = resolvedArtist,
+                            newTitle = resolvedTitle,
+                            newGenre = resolvedGenre,
+                            newReleaseYear = resolvedYear,
                             coverUrl = found.coverUrl,
                             artistImageUrl = found.artistImageUrl,
-                            canonicalArtist = null,
-                            canonicalTitle = null,
-                            releaseYear = found.releaseYear,
-                            bpm = found.bpm,
-                            forceCanonicalUpdate = false,
-                            allowManualOverrideRefresh = true
+                            bpm = found.bpm
                         )
-                        enrichedAny = true
                     }
+                    enrichedAny = true
                 }
                 if (enrichedAny) notifyChanged()
             }
@@ -346,6 +387,32 @@ class StatsRepository private constructor(context: Context) {
         notifyChanged()
     }
 
+    fun deleteEvent(id: Long): Int {
+        val removed = db.deleteEventById(id)
+        if (removed > 0) notifyChanged()
+        return removed
+    }
+
+    fun deleteTrack(artist: String, title: String): Int {
+        val removed = db.deleteTrackEvents(artist, title)
+        if (removed > 0) notifyChanged()
+        return removed
+    }
+
+    fun deleteArtist(artist: String): Int {
+        val removed = db.deleteArtistEvents(artist)
+        if (removed > 0) notifyChanged()
+        return removed
+    }
+
+    private data class BatchEnrichEntry(
+        val src: UnresolvedTrackItem,
+        val artist: String,
+        val title: String,
+        val genre: String,
+        val releaseYear: Int?
+    )
+
     suspend fun applyManualTrackOverride(
         oldPrimaryArtist: String,
         oldTitle: String,
@@ -354,7 +421,9 @@ class StatsRepository private constructor(context: Context) {
         newGenre: String,
         newReleaseYear: Int?,
         fetchCatalogArtwork: Boolean = true
-    ) {
+    ): Pair<String, String> {
+        var resolvedArtist = newArtist.trim()
+        var resolvedTitle = newTitle.trim()
         var coverUrl: String? = null
         var artistImgUrl: String? = null
         var bpm: Int? = null
@@ -362,9 +431,13 @@ class StatsRepository private constructor(context: Context) {
         var finalYear = newReleaseYear
         if (fetchCatalogArtwork) {
             val found = runCatching {
-                enricher.lookupByExactArtistAndTitle(newArtist, newTitle)
+                enricher.enrich(resolvedArtist, resolvedTitle, forceRefresh = true, allowAiFallback = false)
             }.getOrNull()
             if (found != null && !found.wasOffline) {
+                if (found.isVerified) {
+                    found.canonicalArtist?.takeIf { it.isNotBlank() }?.let { resolvedArtist = it }
+                    found.canonicalTitle?.takeIf { it.isNotBlank() }?.let { resolvedTitle = it }
+                }
                 coverUrl = found.coverUrl
                 artistImgUrl = found.artistImageUrl
                 bpm = found.bpm
@@ -377,15 +450,27 @@ class StatsRepository private constructor(context: Context) {
         db.applyManualTrackOverride(
             oldPrimaryArtist = oldPrimaryArtist,
             oldTitle = oldTitle,
-            newArtist = newArtist,
-            newTitle = newTitle,
+            newArtist = resolvedArtist,
+            newTitle = resolvedTitle,
             newGenre = finalGenre,
             newReleaseYear = finalYear,
             coverUrl = coverUrl,
             artistImageUrl = artistImgUrl,
             bpm = bpm
         )
+        ru.tgwave.stats.service.TelegramMediaListenerService.applyOverrideToActivePlayback(
+            oldArtist = oldPrimaryArtist,
+            oldTitle = oldTitle,
+            newArtist = resolvedArtist,
+            newTitle = resolvedTitle,
+            genre = finalGenre.ifBlank { GenreMapper.DEFAULT_TG_GENRE },
+            releaseYear = finalYear,
+            coverUrl = coverUrl,
+            artistImageUrl = artistImgUrl,
+            bpm = bpm
+        )
         notifyChanged()
+        return resolvedArtist to resolvedTitle
     }
 
     fun updatePlayDuration(eventId: Long, listenedMs: Long, notifyUi: Boolean = true) {
@@ -442,6 +527,33 @@ class StatsRepository private constructor(context: Context) {
 
     fun loadAllEvents(): List<ListeningEvent> {
         return db.getAllEvents()
+    }
+
+    data class DashboardBundle(
+        val report: PeriodReport,
+        val recentEvents: List<ListeningEvent>,
+        val availableYearMonths: List<YearMonthKey>,
+        val unresolvedTracks: List<UnresolvedTrackItem>
+    )
+
+    fun loadDashboardBundle(
+        filter: PeriodFilter,
+        zoneId: ZoneId = ZoneId.systemDefault()
+    ): DashboardBundle {
+        val events = db.getAllEvents()
+        val report = StatsCalculator.buildReport(events, filter)
+        val recent = events.take(15)
+        val months = events.map { event ->
+            val zdt = Instant.ofEpochMilli(event.playedAtEpochMs).atZone(zoneId)
+            YearMonthKey(zdt.year, zdt.monthValue)
+        }.distinct()
+        val unresolved = db.getUnresolvedTracksForManualReview(40)
+        return DashboardBundle(
+            report = report,
+            recentEvents = recent,
+            availableYearMonths = months,
+            unresolvedTracks = unresolved
+        )
     }
 
     fun loadReport(filter: PeriodFilter): PeriodReport {
@@ -503,7 +615,7 @@ class StatsRepository private constructor(context: Context) {
 
     companion object {
         private const val KEY_FUZZY_MATCHING = "fuzzy_tg_packages"
-        private const val KEY_CATALOG_V5_MIGRATED = "catalog_v7_combined_title_migrated"
+        private const val KEY_CATALOG_V5_MIGRATED = "catalog_v8_genius_cascade_migrated"
         private const val KEY_DEDUP_FRAGMENTED_V1 = "dedup_fragmented_v1_done"
 
         @Volatile

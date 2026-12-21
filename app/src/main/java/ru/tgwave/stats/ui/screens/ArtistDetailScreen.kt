@@ -21,12 +21,17 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -51,10 +56,12 @@ import ru.tgwave.stats.ui.theme.YandexColors
 fun ArtistDetailScreen(
     detail: ArtistDetailReport,
     periodLabel: String,
+    onDeleteArtist: (String) -> Unit = {},
     onBack: () -> Unit,
     onOpenGenre: (String) -> Unit,
     onOpenTrack: (String, String) -> Unit
 ) {
+    var showDeleteConfirm by remember { mutableStateOf(false) }
     val maxTrackMinutes = remember(detail.tracks) {
         (detail.tracks.maxOfOrNull { it.listenedMinutes } ?: 1).coerceAtLeast(1)
     }
@@ -307,6 +314,54 @@ fun ArtistDetailScreen(
                 }
             }
         }
+
+        item {
+            TextButton(
+                onClick = { showDeleteConfirm = true },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp)
+            ) {
+                Text(
+                    text = "Удалить исполнителя из статистики",
+                    color = Color(0xFFFF5A5F),
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+        }
+    }
+
+    if (showDeleteConfirm) {
+        AlertDialog(
+            onDismissRequest = { showDeleteConfirm = false },
+            containerColor = YandexColors.SurfaceElevated,
+            title = {
+                Text("Удалить исполнителя?", color = YandexColors.TextPrimary, fontWeight = FontWeight.Bold)
+            },
+            text = {
+                Text(
+                    text = "«${detail.artistName}», все его треки и прослушивания будут удалены из статистики.",
+                    color = YandexColors.TextSecondary,
+                    fontSize = 14.sp
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showDeleteConfirm = false
+                        onDeleteArtist(detail.artistName)
+                    }
+                ) {
+                    Text("Удалить", color = Color(0xFFFF5A5F), fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDeleteConfirm = false }) {
+                    Text("Отмена", color = YandexColors.TextPrimary)
+                }
+            }
+        )
     }
 }
 

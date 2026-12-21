@@ -368,8 +368,9 @@ class MetadataEnricher(
         cleanTitle: String,
         isUnknownArtist: Boolean
     ): SearchPassResult {
-        val strippedArtist = stripNoise(cleanArtist)
+        val strippedArtist = TelegramMetadataCleaner.stripBandPrefix(stripNoise(cleanArtist))
         val strippedTitle = stripNoise(cleanTitle)
+        val coreTitle = TelegramMetadataCleaner.stripBareModifiers(strippedTitle).ifBlank { strippedTitle }
         val wantMods = detectModifiers("$cleanArtist $cleanTitle")
         val candidates = mutableListOf<CandidateMatch>()
         var artistPhoto: String? = null
@@ -379,18 +380,18 @@ class MetadataEnricher(
         val cyrArtist = if (!isUnknownArtist && isMostlyLatin(strippedArtist)) {
             transliterateLatinToCyrillic(strippedArtist)
         } else null
-        val cyrTitle = if (isMostlyLatin(strippedTitle)) {
-            transliterateLatinToCyrillic(strippedTitle)
+        val cyrTitle = if (isMostlyLatin(coreTitle)) {
+            transliterateLatinToCyrillic(coreTitle)
         } else null
 
         // 1. Yandex Music artist resolution + tracks
         var catalogArtistName: String? = null
         if (!isUnknownArtist) {
-            val yaArtist = resolveYandexArtist(cleanArtist)
-                ?: cyrArtist?.let { resolveYandexArtist(it) }
-                ?: if (strippedArtist.isNotBlank() && !strippedArtist.equals(cleanArtist, true)) {
-                    resolveYandexArtist(strippedArtist)
+            val yaArtist = resolveYandexArtist(strippedArtist)
+                ?: if (cleanArtist.isNotBlank() && !cleanArtist.equals(strippedArtist, true)) {
+                    resolveYandexArtist(cleanArtist)
                 } else null
+                ?: cyrArtist?.let { resolveYandexArtist(it) }
             if (yaArtist != null) {
                 catalogArtistName = yaArtist.catalogName
                 artistPhoto = yaArtist.photoUrl
@@ -401,12 +402,14 @@ class MetadataEnricher(
         val yandexQueries = linkedSetOf<String>()
         if (isUnknownArtist) {
             yandexQueries.add(cleanTitle)
-            if (strippedTitle.isNotBlank()) yandexQueries.add(strippedTitle)
+            if (coreTitle.isNotBlank()) yandexQueries.add(coreTitle)
+            if (strippedTitle.isNotBlank() && strippedTitle != coreTitle) yandexQueries.add(strippedTitle)
         } else {
-            if (!catalogArtistName.isNullOrBlank()) yandexQueries.add("$catalogArtistName $strippedTitle")
-            yandexQueries.add("$strippedArtist $strippedTitle")
+            if (!catalogArtistName.isNullOrBlank()) yandexQueries.add("$catalogArtistName $coreTitle")
+            yandexQueries.add("$strippedArtist $coreTitle")
+            if (strippedTitle != coreTitle) yandexQueries.add("${catalogArtistName ?: strippedArtist} $strippedTitle")
             if (cyrArtist != null && cyrTitle != null) yandexQueries.add("$cyrArtist $cyrTitle")
-            if (cyrArtist != null) yandexQueries.add("$cyrArtist $strippedTitle")
+            if (cyrArtist != null) yandexQueries.add("$cyrArtist $coreTitle")
         }
         candidates.addAll(
             searchYandexTracks(
@@ -421,22 +424,39 @@ class MetadataEnricher(
             )
         )
 
-        // 2. MusicBrainz (uncensored original first-release-date + tags)
-        candidates.addAll(
-            searchMusicBrainz(
-                cleanArtist = cleanArtist,
-                strippedArtist = strippedArtist,
-                catalogArtistName = catalogArtistName,
-                cleanTitle = cleanTitle,
-                strippedTitle = strippedTitle,
-                wantMods = wantMods,
-                isUnknownArtist = isUnknownArtist
-            )
-        )
-
-        // 3. Deezer (BPM, HD covers, portraits, uncensored catalog)
-        val mainQuery = if (isUnknownArtist) strippedTitle else "${catalogArtistName ?: strippedArtist} $strippedTitle"
+        val mainQuery = if (isUnknownArtist) coreTitle else "${catalogArtistName ?: strippedArtist} $coreTitle"
         val fallbackQuery = if (isUnknownArtist) cleanTitle else "$strippedArtist $strippedTitle"
+
+        // Early-exit cascade: if Yandex Music already returned a high-confidence non-compilation match
+        // with cover & release year, grab at most 1 Deezer query (for BPM/portrait) and skip heavy catalogs!
+        val strongYandex = candidates.any {
+            it.source == "yandex" && it.score >= 0.88f && !it.isCompilation &&
+                !it.coverUrl.isNullOrBlank() && it.releaseYear != null
+        }
+        if (strongYandex) {
+            candidates.addAll(
+                searchDeezerTracks(
+                    queries = listOf(mainQuery).filter { it.isNotBlank() },
+                    cleanArtist = cleanArtist,
+                    strippedArtist = strippedArtist,
+                    catalogArtistName = catalogArtistName,
+                    cleanTitle = cleanTitle,
+                    strippedTitle = strippedTitle,
+                    wantMods = wantMods,
+                    isUnknownArtist = isUnknownArtist
+                )
+            )
+            if (artistPhoto.isNullOrBlank() && !isUnknownArtist && candidates.none { !it.artistImageUrl.isNullOrBlank() }) {
+                artistPhoto = fetchDeezerArtistPhoto(catalogArtistName ?: strippedArtist, cleanArtist, strippedArtist, catalogArtistName)
+            }
+            return SearchPassResult(
+                candidates = candidates,
+                artistPhoto = artistPhoto,
+                artistGenres = artistGenres
+            )
+        }
+
+        // 2. Deezer (BPM, HD covers, portraits, uncensored catalog)
         candidates.addAll(
             searchDeezerTracks(
                 queries = linkedSetOf(mainQuery, fallbackQuery).filter { it.isNotBlank() }.take(2),
@@ -450,7 +470,7 @@ class MetadataEnricher(
             )
         )
 
-        // 4. iTunes RU + iTunes US (catches RU-delisted/banned tracks!)
+        // 3. iTunes RU + iTunes US (catches RU-delisted/banned tracks!)
         val needItunes = candidates.none { it.score >= 0.80f && it.coverUrl != null && it.releaseYear != null }
         if (needItunes) {
             val itunesQueries = linkedSetOf(mainQuery, fallbackQuery).filter { it.isNotBlank() }.take(2)
@@ -474,6 +494,37 @@ class MetadataEnricher(
             }
         }
 
+        // 4. Heavy artillery only if streaming catalogs didn't produce a strong studio match:
+        //    MusicBrainz (original earliest release date) + Genius (indie/RU aliases like плм <-> Полматери)
+        val strongStreaming = candidates.any {
+            it.score >= 0.85f && !it.isCompilation && !it.coverUrl.isNullOrBlank() && it.releaseYear != null
+        }
+        if (!strongStreaming) {
+            candidates.addAll(
+                searchMusicBrainz(
+                    cleanArtist = cleanArtist,
+                    strippedArtist = strippedArtist,
+                    catalogArtistName = catalogArtistName,
+                    cleanTitle = cleanTitle,
+                    strippedTitle = coreTitle,
+                    wantMods = wantMods,
+                    isUnknownArtist = isUnknownArtist
+                )
+            )
+            candidates.addAll(
+                searchGeniusTracks(
+                    queries = linkedSetOf(mainQuery, fallbackQuery).filter { it.isNotBlank() }.take(2),
+                    cleanArtist = cleanArtist,
+                    strippedArtist = strippedArtist,
+                    catalogArtistName = catalogArtistName,
+                    cleanTitle = cleanTitle,
+                    strippedTitle = coreTitle,
+                    wantMods = wantMods,
+                    isUnknownArtist = isUnknownArtist
+                )
+            )
+        }
+
         // Last-resort Deezer artist portrait lookup
         if (artistPhoto.isNullOrBlank() && !isUnknownArtist && candidates.none { !it.artistImageUrl.isNullOrBlank() }) {
             artistPhoto = fetchDeezerArtistPhoto(catalogArtistName ?: strippedArtist, cleanArtist, strippedArtist, catalogArtistName)
@@ -484,6 +535,103 @@ class MetadataEnricher(
             artistPhoto = artistPhoto,
             artistGenres = artistGenres
         )
+    }
+
+    private fun cleanGeniusName(raw: String): Pair<String, String?> {
+        val t = raw.trim()
+        val m = Regex("^(.+?)\\s*\\(([^)]+)\\)\\s*$").find(t) ?: return t to null
+        val main = m.groupValues[1].trim()
+        val alt = m.groupValues[2].trim()
+        val diffScripts = (hasCyrillic(main) && !hasCyrillic(alt)) || (!hasCyrillic(main) && hasCyrillic(alt))
+        return if (diffScripts && main.isNotBlank() && alt.isNotBlank()) main to alt else t to null
+    }
+
+    private fun searchGeniusTracks(
+        queries: List<String>,
+        cleanArtist: String,
+        strippedArtist: String,
+        catalogArtistName: String?,
+        cleanTitle: String,
+        strippedTitle: String,
+        wantMods: ModifierFlags,
+        isUnknownArtist: Boolean
+    ): List<CandidateMatch> {
+        val matches = mutableListOf<CandidateMatch>()
+        val targets = artistTargets(cleanArtist, strippedArtist, catalogArtistName)
+        for (q in queries) {
+            try {
+                val encoded = URLEncoder.encode(q.trim(), "UTF-8")
+                val json = fetchJson(
+                    urlString = "https://genius.com/api/search/multi?q=$encoded",
+                    timeoutMs = 4500,
+                    userAgent = "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/120.0 Mobile Safari/537.36"
+                ) ?: continue
+                val sections = json.optJSONObject("response")?.optJSONArray("sections") ?: continue
+                for (sIdx in 0 until sections.length()) {
+                    val sec = sections.optJSONObject(sIdx) ?: continue
+                    val type = sec.optString("type", "")
+                    if (type != "song" && type != "top_hit") continue
+                    val hits = sec.optJSONArray("hits") ?: continue
+                    for (hIdx in 0 until min(hits.length(), 6)) {
+                        val hit = hits.optJSONObject(hIdx) ?: continue
+                        if (hit.optString("type", "song") != "song") continue
+                        val res = hit.optJSONObject("result") ?: continue
+                        val rawTitle = res.optString("title", "").trim()
+                        val rawArtist = res.optJSONObject("primary_artist")?.optString("name", "").orEmpty().trim()
+                        if (rawTitle.isBlank() || rawArtist.isBlank()) continue
+
+                        val (candTitle, altTitle) = cleanGeniusName(rawTitle)
+                        val (candArtist, altArtist) = cleanGeniusName(rawArtist)
+                        val artistList = listOfNotNull(candArtist, altArtist)
+                        val scoreMain = scoreCandidate(
+                            rawTitle = cleanTitle,
+                            strippedTitle = strippedTitle,
+                            artistTargets = targets,
+                            candTitle = candTitle,
+                            candArtists = artistList,
+                            candAlbum = null,
+                            wantMods = wantMods,
+                            isUnknownArtist = isUnknownArtist
+                        )
+                        val scoreAlt = altTitle?.let {
+                            scoreCandidate(
+                                rawTitle = cleanTitle,
+                                strippedTitle = strippedTitle,
+                                artistTargets = targets,
+                                candTitle = it,
+                                candArtists = artistList,
+                                candAlbum = null,
+                                wantMods = wantMods,
+                                isUnknownArtist = isUnknownArtist
+                            )
+                        }
+                        val bestScore = listOfNotNull(scoreMain, scoreAlt).maxOrNull() ?: continue
+                        val cover = res.optString("song_art_image_thumbnail_url", "").takeIf { it.isNotBlank() && "default_cover" !in it }
+                            ?: res.optString("header_image_url", "").takeIf { it.isNotBlank() && "default_cover" !in it }
+                        val year = res.optJSONObject("release_date_components")
+                            ?.optInt("year", 0)
+                            ?.takeIf { it in 1950..currentYear }
+
+                        matches.add(
+                            CandidateMatch(
+                                source = "genius",
+                                artist = candArtist,
+                                title = candTitle,
+                                albumTitle = null,
+                                coverUrl = cover,
+                                artistImageUrl = null,
+                                releaseYear = year,
+                                genres = emptyList(),
+                                score = bestScore,
+                                isCompilation = false
+                            )
+                        )
+                    }
+                }
+            } catch (_: Throwable) {
+            }
+        }
+        return matches
     }
 
     private fun pickOfficialMetadata(candidates: List<CandidateMatch>): CandidateMatch? {
@@ -532,24 +680,43 @@ class MetadataEnricher(
     }
 
     private fun resolveYandexArtist(artistQuery: String): YandexArtistMatch? {
-        if (artistQuery.isBlank()) return null
+        val cleanQuery = TelegramMetadataCleaner.stripBandPrefix(artistQuery)
+        if (cleanQuery.isBlank()) return null
         return try {
-            val encoded = URLEncoder.encode(artistQuery, "UTF-8")
+            val encoded = URLEncoder.encode(cleanQuery, "UTF-8")
             val suggestJson = fetchJson("https://api.music.yandex.net/search/suggest?part=$encoded")
             val best = suggestJson?.optJSONObject("result")?.optJSONObject("best")
             if (best != null && best.optString("type") == "artist") {
-                best.optJSONObject("result")?.let { return parseYandexArtistObject(it) }
+                best.optJSONObject("result")?.let { obj ->
+                    val parsed = parseYandexArtistObject(obj)
+                    if (!parsed.catalogName.isNullOrBlank() &&
+                        artistSimilarity(parsed.catalogName, listOf(cleanQuery)) >= 0.72f
+                    ) {
+                        return parsed
+                    }
+                }
             }
 
             val searchJson = fetchJson("https://api.music.yandex.net/search?text=$encoded&type=artist&page=0")
             val artistsObj = searchJson?.optJSONObject("result")?.optJSONObject("artists")
             val results = artistsObj?.optJSONArray("results") ?: return null
             if (results.length() == 0) return null
-            val first = results.optJSONObject(0) ?: return null
-            val firstName = first.optString("name", "")
             val total = artistsObj.optInt("total", results.length())
-            if (total <= 3 || artistSimilarity(firstName, listOf(artistQuery)) >= 0.72f) {
-                parseYandexArtistObject(first)
+            val limit = min(results.length(), 6)
+            var bestObj: JSONObject? = null
+            var bestSim = -1f
+            for (i in 0 until limit) {
+                val cand = results.optJSONObject(i) ?: continue
+                val candName = cand.optString("name", "")
+                if (candName.isBlank()) continue
+                val sim = artistSimilarity(candName, listOf(cleanQuery))
+                if (sim > bestSim) {
+                    bestSim = sim
+                    bestObj = cand
+                }
+            }
+            if (bestObj != null && (bestSim >= 0.72f || (total <= 2 && bestSim >= 0.45f))) {
+                parseYandexArtistObject(bestObj)
             } else null
         } catch (_: Throwable) {
             null
@@ -1137,8 +1304,10 @@ class MetadataEnricher(
         }
 
         val residualTitle = removeArtistFromTitle(strippedTitle, candArtists)
+        val bareStrippedTitle = TelegramMetadataCleaner.stripBareModifiers(strippedTitle)
         val titleScore = maxOf(
             titleSimilarity(strippedTitle, candTitle),
+            titleSimilarity(bareStrippedTitle, candTitle),
             titleSimilarity(rawTitle, candTitle),
             if (residualTitle.isNotBlank()) titleSimilarity(residualTitle, candTitle) else 0f,
             if (isUnknownArtist) titleSimilarity(strippedTitle, "${candArtists.first()} $candTitle") else 0f

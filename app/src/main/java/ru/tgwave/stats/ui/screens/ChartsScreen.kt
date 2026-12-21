@@ -26,6 +26,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
@@ -56,8 +57,10 @@ import ru.tgwave.stats.domain.PeriodFilter
 import ru.tgwave.stats.domain.TrackStat
 import ru.tgwave.stats.ui.ChartSection
 import ru.tgwave.stats.ui.MainUiState
+import ru.tgwave.stats.ui.components.ArtistLeaderHeroCard
 import ru.tgwave.stats.ui.components.ArtworkImage
 import ru.tgwave.stats.ui.components.ReleaseErasCard
+import ru.tgwave.stats.ui.components.TrackLeaderHeroCard
 import ru.tgwave.stats.ui.components.eraColorForYear
 import ru.tgwave.stats.ui.theme.YandexColors
 import java.time.LocalDate
@@ -211,7 +214,7 @@ fun ChartsScreen(
                     item { EmptyChartPlaceholder() }
                 } else {
                     item {
-                        TrackPodiumCard(
+                        TrackLeaderHeroCard(
                             tracks = tracks.take(3),
                             onOpenTrack = { track -> onOpenTrack(track.artistName, track.title) }
                         )
@@ -224,7 +227,31 @@ fun ChartsScreen(
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(22.dp))
                                     .background(YandexColors.Surface)
+                                    .border(0.9.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(22.dp))
                             ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .background(Color.White.copy(alpha = 0.03f))
+                                        .padding(horizontal = 14.dp, vertical = 9.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text(
+                                        text = "ЧАРТ ТРЕКОВ",
+                                        color = YandexColors.TextMuted,
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        letterSpacing = 0.6.sp
+                                    )
+                                    Text(
+                                        text = "ВКЛ. · ВРЕМЯ",
+                                        color = YandexColors.TextMuted,
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        letterSpacing = 0.6.sp
+                                    )
+                                }
+                                HorizontalDivider(thickness = 0.5.dp, color = YandexColors.Divider)
                                 rest.forEachIndexed { index, track ->
                                     TrackChartRow(
                                         rank = index + 4,
@@ -234,7 +261,7 @@ fun ChartsScreen(
                                     )
                                     if (index < rest.lastIndex) {
                                         HorizontalDivider(
-                                            modifier = Modifier.padding(start = 102.dp, end = 14.dp),
+                                            modifier = Modifier.padding(start = 104.dp, end = 14.dp),
                                             thickness = 0.5.dp,
                                             color = YandexColors.Divider
                                         )
@@ -278,7 +305,7 @@ fun ChartsScreen(
                     if (artistScope == ArtistListScope.TOP) {
                         val artists = report.topArtists.take(30)
                         item {
-                            ArtistPodiumCard(
+                            ArtistLeaderHeroCard(
                                 artists = artists.take(3),
                                 onOpenArtist = onOpenArtist
                             )
@@ -291,7 +318,31 @@ fun ChartsScreen(
                                         .fillMaxWidth()
                                         .clip(RoundedCornerShape(22.dp))
                                         .background(YandexColors.Surface)
+                                        .border(0.9.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(22.dp))
                                 ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .background(Color.White.copy(alpha = 0.03f))
+                                            .padding(horizontal = 14.dp, vertical = 9.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Text(
+                                            text = "ЧАРТ АРТИСТОВ",
+                                            color = YandexColors.TextMuted,
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            letterSpacing = 0.6.sp
+                                        )
+                                        Text(
+                                            text = "ВРЕМЯ · ВКЛ.",
+                                            color = YandexColors.TextMuted,
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            letterSpacing = 0.6.sp
+                                        )
+                                    }
+                                    HorizontalDivider(thickness = 0.5.dp, color = YandexColors.Divider)
                                     rest.forEachIndexed { index, artist ->
                                         ArtistChartRow(
                                             rank = index + 4,
@@ -301,7 +352,7 @@ fun ChartsScreen(
                                         )
                                         if (index < rest.lastIndex) {
                                             HorizontalDivider(
-                                                modifier = Modifier.padding(start = 102.dp, end = 14.dp),
+                                                modifier = Modifier.padding(start = 104.dp, end = 14.dp),
                                                 thickness = 0.5.dp,
                                                 color = YandexColors.Divider
                                             )
@@ -815,7 +866,7 @@ private fun TrackChartRow(
     rank: Int,
     track: TrackStat,
     relativeRatio: Float,
-    rankWidthDp: Int = 28,
+    rankWidthDp: Int = 30,
     onClick: () -> Unit
 ) {
     val barFraction = relativeRatio.coerceIn(0.06f, 1f)
@@ -823,21 +874,24 @@ private fun TrackChartRow(
         modifier = Modifier
             .fillMaxWidth()
             .clickable(onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 12.dp),
+            .padding(horizontal = 14.dp, vertical = 11.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Text(
-            text = "$rank",
+            text = "%02d".format(rank),
             color = YandexColors.TextMuted,
-            fontWeight = FontWeight.Bold,
-            fontSize = 14.sp,
+            fontWeight = FontWeight.ExtraBold,
+            fontSize = 12.sp,
+            style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum"),
             modifier = Modifier.width(rankWidthDp.dp)
         )
         ArtworkImage(
             imageUrl = track.coverUrl,
             fallbackTitle = track.artistName,
-            modifier = Modifier.size(48.dp),
-            cornerRadius = 8.dp,
+            modifier = Modifier
+                .size(50.dp)
+                .border(0.8.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(9.dp)),
+            cornerRadius = 9.dp,
             expandable = true,
             expandTitle = track.title,
             expandSubtitle = track.artistName
@@ -848,26 +902,39 @@ private fun TrackChartRow(
                 text = track.title,
                 color = YandexColors.TextPrimary,
                 fontWeight = FontWeight.SemiBold,
-                fontSize = 15.sp,
+                fontSize = 14.sp,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
-            val sub = buildString {
-                append(track.artistName)
-                append(" • ")
-                append(track.genre)
-                if (track.releaseYear != null && rankWidthDp == 28) {
-                    append(" • ")
-                    append(track.releaseYear)
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                Text(
+                    text = track.artistName,
+                    color = YandexColors.TextSecondary,
+                    fontSize = 12.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false)
+                )
+                if (track.releaseYear != null && rankWidthDp >= 28) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(4.dp))
+                            .background(Color.White.copy(alpha = 0.08f))
+                            .padding(horizontal = 5.dp, vertical = 1.dp)
+                    ) {
+                        Text(
+                            text = "${track.releaseYear}",
+                            color = YandexColors.TextMuted,
+                            fontSize = 9.sp,
+                            fontWeight = FontWeight.Bold,
+                            style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum")
+                        )
+                    }
                 }
             }
-            Text(
-                text = sub,
-                color = YandexColors.TextSecondary,
-                fontSize = 12.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
             Spacer(modifier = Modifier.height(6.dp))
             Box(
                 modifier = Modifier
@@ -890,17 +957,26 @@ private fun TrackChartRow(
             }
         }
         Spacer(modifier = Modifier.width(10.dp))
-        Column(horizontalAlignment = Alignment.End) {
-            Text(
-                text = "${track.playCount}×",
-                color = YandexColors.TextPrimary,
-                fontWeight = FontWeight.Bold,
-                fontSize = 14.sp
-            )
+        Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(50))
+                    .background(YandexColors.Yellow.copy(alpha = 0.14f))
+                    .padding(horizontal = 7.dp, vertical = 2.dp)
+            ) {
+                Text(
+                    text = "${track.playCount}×",
+                    color = YandexColors.Yellow,
+                    fontWeight = FontWeight.ExtraBold,
+                    fontSize = 11.sp,
+                    style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum")
+                )
+            }
             Text(
                 text = "${track.listenedMinutes} мин",
                 color = YandexColors.TextMuted,
-                fontSize = 11.sp
+                fontSize = 10.sp,
+                style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum")
             )
         }
     }
@@ -918,15 +994,16 @@ private fun ArtistChartRow(
         modifier = Modifier
             .fillMaxWidth()
             .clickable(onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 12.dp),
+            .padding(horizontal = 14.dp, vertical = 11.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Text(
-            text = "$rank",
+            text = "%02d".format(rank),
             color = YandexColors.TextMuted,
-            fontWeight = FontWeight.Bold,
-            fontSize = 15.sp,
-            modifier = Modifier.width(28.dp)
+            fontWeight = FontWeight.ExtraBold,
+            fontSize = 12.sp,
+            style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum"),
+            modifier = Modifier.width(30.dp)
         )
         ArtworkImage(
             imageUrl = artist.imageUrl,
@@ -935,7 +1012,9 @@ private fun ArtistChartRow(
             expandable = true,
             expandTitle = artist.artistName,
             expandSubtitle = "Исполнитель",
-            modifier = Modifier.size(48.dp)
+            modifier = Modifier
+                .size(50.dp)
+                .border(0.8.dp, Color.White.copy(alpha = 0.14f), CircleShape)
         )
         Spacer(modifier = Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1f)) {
@@ -943,14 +1022,14 @@ private fun ArtistChartRow(
                 text = artist.artistName,
                 color = YandexColors.TextPrimary,
                 fontWeight = FontWeight.SemiBold,
-                fontSize = 15.sp,
+                fontSize = 14.sp,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
             Text(
                 text = "${artist.sharePercent}% · хит: ${artist.topTrackTitle}",
                 color = YandexColors.TextSecondary,
-                fontSize = 12.sp,
+                fontSize = 11.sp,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
@@ -976,20 +1055,29 @@ private fun ArtistChartRow(
             }
         }
         Spacer(modifier = Modifier.width(10.dp))
-        Column(horizontalAlignment = Alignment.End) {
-            Text(
-                text = "${artist.listenedMinutes} мин",
-                color = YandexColors.TextPrimary,
-                fontWeight = FontWeight.Bold,
-                fontSize = 14.sp
-            )
+        Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(50))
+                    .background(YandexColors.WavePink.copy(alpha = 0.16f))
+                    .padding(horizontal = 7.dp, vertical = 2.dp)
+            ) {
+                Text(
+                    text = "${artist.listenedMinutes} м",
+                    color = YandexColors.WavePink,
+                    fontWeight = FontWeight.ExtraBold,
+                    fontSize = 11.sp,
+                    style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum")
+                )
+            }
             Text(
                 text = "${artist.playCount}×",
                 color = YandexColors.TextMuted,
-                fontSize = 11.sp
+                fontSize = 10.sp,
+                style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum")
             )
         }
-        Spacer(modifier = Modifier.width(6.dp))
+        Spacer(modifier = Modifier.width(4.dp))
         Text(
             text = "›",
             color = YandexColors.TextMuted,

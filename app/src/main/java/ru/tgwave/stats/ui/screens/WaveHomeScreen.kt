@@ -1,9 +1,11 @@
 package ru.tgwave.stats.ui.screens
 
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -71,7 +73,8 @@ import ru.tgwave.stats.ui.audio.BeatFrame
 import ru.tgwave.stats.ui.components.ActivityHeatmapCard
 import ru.tgwave.stats.ui.components.AppIcons
 import ru.tgwave.stats.ui.components.ArtworkImage
-import ru.tgwave.stats.ui.components.HourlyActivityCard
+import ru.tgwave.stats.ui.components.PeriodLeadersDuoCard
+import ru.tgwave.stats.ui.components.RepeatAndDiscoveryRow
 import ru.tgwave.stats.ui.components.SmoothWaveAreaChart
 import ru.tgwave.stats.ui.components.YandexWaveHero
 import ru.tgwave.stats.ui.theme.YandexColors
@@ -99,6 +102,9 @@ fun WaveHomeScreen(
     onOpenLiveTrack: () -> Unit = {},
     onOpenLiveLyrics: () -> Unit = {},
     onOpenDate: (String) -> Unit,
+    onDeleteEvent: (Long) -> Unit = {},
+    onDeleteTrack: (String, String) -> Unit = { _, _ -> },
+    onDeleteArtist: (String) -> Unit = {},
     onHeroVisibilityChanged: (Boolean) -> Unit = {}
 ) {
     var showMonthPicker by remember { mutableStateOf(false) }
@@ -201,15 +207,26 @@ fun WaveHomeScreen(
                 )
             }
 
-            // Full-bleed blurred-artwork #1 artist spotlight
-            report.topArtists.firstOrNull()?.let { topArtist ->
-                item {
-                    TopArtistSpotlightCard(
-                        artist = topArtist,
-                        onClick = { onOpenArtist(topArtist.artistName) },
-                        modifier = Modifier.padding(horizontal = 16.dp)
-                    )
-                }
+            // Twin editorial posters (#1 Artist + #1 Track) & Repeat / Discovery row
+            item {
+                PeriodLeadersDuoCard(
+                    topArtist = report.topArtists.firstOrNull(),
+                    topTrack = report.topTracks.firstOrNull(),
+                    onOpenArtist = onOpenArtist,
+                    onOpenTrack = onOpenTrack,
+                    modifier = Modifier.padding(horizontal = 16.dp)
+                )
+            }
+            item {
+                RepeatAndDiscoveryRow(
+                    topTracks = report.topTracks,
+                    topArtists = report.topArtists,
+                    newArtistsCount = report.newArtistsCount,
+                    streakDays = report.streakDays,
+                    onOpenTrack = onOpenTrack,
+                    onOpenArtists = { onOpenCharts(ChartSection.ARTISTS) },
+                    modifier = Modifier.padding(horizontal = 16.dp)
+                )
             }
 
             // Horizontal Top Tracks cover shelf (each track opens TrackDetailScreen)
@@ -354,16 +371,6 @@ fun WaveHomeScreen(
                 )
             }
 
-            // Clear 24-hour vertical histogram + day parts
-            item {
-                HourlyActivityCard(
-                    hourlyMinutes = report.hourlyMinutes,
-                    dayParts = report.dayParts,
-                    peakLabel = report.peakDayPeriodLabel,
-                    modifier = Modifier.padding(horizontal = 16.dp)
-                )
-            }
-
             // Activity Heatmap Card (Неделя / Месяц / Год) with calendar paging
             item {
                 ActivityHeatmapCard(
@@ -396,7 +403,11 @@ fun WaveHomeScreen(
                         recents.forEachIndexed { idx, event ->
                             RecentEventRow(
                                 event = event,
-                                onClick = { onOpenTrack(event.artistsDisplay, event.title) }
+                                onClick = { onOpenTrack(event.artistsDisplay, event.title) },
+                                onOpenArtist = { onOpenArtist(event.primaryArtist) },
+                                onDeleteEvent = { onDeleteEvent(event.id) },
+                                onDeleteTrack = { onDeleteTrack(event.primaryArtist, event.title) },
+                                onDeleteArtist = { onDeleteArtist(event.primaryArtist) }
                             )
                             if (idx < recents.lastIndex) {
                                 HorizontalDivider(
@@ -1019,20 +1030,32 @@ private fun CompactWrappedCard(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun RecentEventRow(
     event: ListeningEvent,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    onOpenArtist: () -> Unit,
+    onDeleteEvent: () -> Unit,
+    onDeleteTrack: () -> Unit,
+    onDeleteArtist: () -> Unit
 ) {
     val timeText = remember(event.playedAtEpochMs) {
         val fmt = DateTimeFormatter.ofPattern("HH:mm")
         Instant.ofEpochMilli(event.playedAtEpochMs).atZone(ZoneId.systemDefault()).format(fmt)
     }
+    var showMenu by remember { mutableStateOf(false) }
+    var confirmAction by remember { mutableStateOf<String?>(null) } // "track" or "artist"
+    val dangerRed = Color(0xFFFF5A5F)
+
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 10.dp),
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = { showMenu = true }
+            )
+            .padding(start = 14.dp, end = 6.dp, top = 10.dp, bottom = 10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         ArtworkImage(
@@ -1062,18 +1085,137 @@ private fun RecentEventRow(
                 overflow = TextOverflow.Ellipsis
             )
         }
-        Spacer(modifier = Modifier.width(8.dp))
+        Spacer(modifier = Modifier.width(6.dp))
         Text(
             text = timeText,
             color = YandexColors.TextMuted,
             fontSize = 12.sp
         )
-        Spacer(modifier = Modifier.width(6.dp))
+        Box(
+            modifier = Modifier
+                .size(32.dp)
+                .clip(CircleShape)
+                .clickable { showMenu = true },
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = "⋯",
+                color = YandexColors.TextMuted,
+                fontSize = 18.sp,
+                fontWeight = FontWeight.Bold
+            )
+        }
+    }
+
+    if (showMenu) {
+        AlertDialog(
+            onDismissRequest = { showMenu = false },
+            containerColor = YandexColors.SurfaceElevated,
+            title = {
+                Text(
+                    text = "${event.title} — ${event.artistsDisplay} · $timeText",
+                    color = YandexColors.TextPrimary,
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    RecentActionItem("Открыть трек", YandexColors.TextPrimary) {
+                        showMenu = false
+                        onClick()
+                    }
+                    RecentActionItem("Открыть исполнителя", YandexColors.TextPrimary) {
+                        showMenu = false
+                        onOpenArtist()
+                    }
+                    HorizontalDivider(thickness = 0.5.dp, color = YandexColors.Divider)
+                    RecentActionItem("Удалить это прослушивание", dangerRed) {
+                        showMenu = false
+                        onDeleteEvent()
+                    }
+                    RecentActionItem("Удалить трек целиком", dangerRed) {
+                        showMenu = false
+                        confirmAction = "track"
+                    }
+                    RecentActionItem("Удалить исполнителя", dangerRed) {
+                        showMenu = false
+                        confirmAction = "artist"
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                TextButton(onClick = { showMenu = false }) {
+                    Text("Отмена", color = YandexColors.TextSecondary)
+                }
+            }
+        )
+    }
+
+    if (confirmAction != null) {
+        val isTrack = confirmAction == "track"
+        AlertDialog(
+            onDismissRequest = { confirmAction = null },
+            containerColor = YandexColors.SurfaceElevated,
+            title = {
+                Text(
+                    text = if (isTrack) "Удалить трек целиком?" else "Удалить исполнителя?",
+                    color = YandexColors.TextPrimary,
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Text(
+                    text = if (isTrack) {
+                        "Все прослушивания «${event.title}» (${event.artistsDisplay}) будут удалены из статистики."
+                    } else {
+                        "Все треки и прослушивания «${event.primaryArtist}» будут удалены из статистики."
+                    },
+                    color = YandexColors.TextSecondary,
+                    fontSize = 14.sp
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        confirmAction = null
+                        if (isTrack) onDeleteTrack() else onDeleteArtist()
+                    }
+                ) {
+                    Text("Удалить", color = dangerRed, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmAction = null }) {
+                    Text("Отмена", color = YandexColors.TextPrimary)
+                }
+            }
+        )
+    }
+}
+
+@Composable
+private fun RecentActionItem(
+    label: String,
+    color: Color,
+    onClick: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 8.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
         Text(
-            text = "›",
-            color = YandexColors.TextMuted,
-            fontSize = 17.sp,
-            fontWeight = FontWeight.Bold
+            text = label,
+            color = color,
+            fontSize = 14.sp,
+            fontWeight = FontWeight.SemiBold
         )
     }
 }

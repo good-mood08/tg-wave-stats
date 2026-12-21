@@ -127,13 +127,17 @@ data class BatchResolvedTrack(
 
 object BatchAiPromptHelper {
 
-    fun buildPrompt(items: List<UnresolvedTrackItem>): String {
+    fun buildPrompt(
+        items: List<UnresolvedTrackItem>,
+        hintsByIndex: Map<Int, String> = emptyMap()
+    ): String {
         val allowedGenres = GenreMapper.allBaseGenres.joinToString(", ")
         val listBlock = items.take(40).mapIndexed { idx, item ->
-            "${idx + 1} | ${item.primaryArtist} | ${item.title}"
+            val hint = hintsByIndex[idx]?.trim()?.takeIf { it.isNotBlank() }?.let { " | слова: $it" }.orEmpty()
+            "${idx + 1} | ${item.primaryArtist} | ${item.title}$hint"
         }.joinToString("\n")
         return """
-            Помоги распознать треки из Telegram (формат строки: id | текущий_артист | текущее_название).
+            Помоги распознать треки из Telegram (формат строки: id | текущий_артист | текущее_название | опционально слова).
             Ответь по КАЖДОМУ треку, где можно определить или разделить артиста и название:
             1) Если артист и название склеены в одном поле — раздели их.
             2) Верни официальное имя артиста и название трека (не кавер, не караоке, не ремастер).
@@ -152,16 +156,20 @@ object BatchAiPromptHelper {
     fun buildSingleTrackPrompt(
         artist: String,
         title: String,
-        lyricsSnippet: String? = null
+        lyricsSnippet: String? = null,
+        durationSec: Int? = null
     ): String {
         val allowedGenres = GenreMapper.allBaseGenres.joinToString(", ")
         val snippetBlock = lyricsSnippet?.trim()?.takeIf { it.isNotBlank() }?.let {
             "\nСтрочка из текста: $it"
         }.orEmpty()
+        val durationBlock = durationSec?.takeIf { it > 0 }?.let {
+            "\nДлительность файла: ${it / 60}:${(it % 60).toString().padStart(2, '0')}"
+        }.orEmpty()
         return """
             Помоги точно распознать этот трек из Telegram:
             Текущий артист: $artist
-            Текущее название: $title$snippetBlock
+            Текущее название: $title$durationBlock$snippetBlock
 
             Задачи:
             1) Если артист и название склеены в одном поле — раздели их.

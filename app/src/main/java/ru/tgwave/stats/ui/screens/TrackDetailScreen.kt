@@ -112,6 +112,8 @@ fun TrackDetailScreen(
     onSaveManualEdit: (oldPrimary: String, oldTitle: String, newArtist: String, newTitle: String, newGenre: String, newYear: Int?) -> Unit,
     isBusy: Boolean = false,
     onRefreshTrackInfo: (primaryArtist: String, title: String) -> Unit = { _, _ -> },
+    onOpenTrackRecognition: (TrackDetailReport) -> Unit = {},
+    onDeleteTrack: (primaryArtist: String, title: String) -> Unit = { _, _ -> },
     onBack: () -> Unit,
     onOpenArtist: (String) -> Unit,
     onOpenGenre: (String) -> Unit
@@ -119,6 +121,7 @@ fun TrackDetailScreen(
     val coroutineScope = rememberCoroutineScope()
     var showCassette by remember { mutableStateOf(true) }
     var showEditDialog by remember { mutableStateOf(false) }
+    var showDeleteConfirm by remember { mutableStateOf(false) }
 
     val isThisTrackLive = liveNowPlaying != null &&
         liveNowPlaying.title.equals(detail.title, ignoreCase = true) &&
@@ -660,7 +663,7 @@ fun TrackDetailScreen(
                     Text("↻ Обновить инфу", fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1)
                 }
                 Button(
-                    onClick = { showEditDialog = true },
+                    onClick = { onOpenTrackRecognition(detail) },
                     colors = ButtonDefaults.buttonColors(
                         containerColor = YandexColors.Surface,
                         contentColor = YandexColors.TextPrimary
@@ -672,6 +675,54 @@ fun TrackDetailScreen(
                 }
             }
         }
+
+        item {
+            TextButton(
+                onClick = { showDeleteConfirm = true },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp)
+            ) {
+                Text(
+                    text = "Удалить трек из статистики",
+                    color = Color(0xFFFF5A5F),
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+        }
+    }
+
+    if (showDeleteConfirm) {
+        AlertDialog(
+            onDismissRequest = { showDeleteConfirm = false },
+            containerColor = YandexColors.SurfaceElevated,
+            title = {
+                Text("Удалить трек?", color = YandexColors.TextPrimary, fontWeight = FontWeight.Bold)
+            },
+            text = {
+                Text(
+                    text = "«${detail.title}» (${detail.artistName}) и все его прослушивания будут удалены из статистики.",
+                    color = YandexColors.TextSecondary,
+                    fontSize = 14.sp
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showDeleteConfirm = false
+                        onDeleteTrack(detail.primaryArtist, detail.title)
+                    }
+                ) {
+                    Text("Удалить", color = Color(0xFFFF5A5F), fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDeleteConfirm = false }) {
+                    Text("Отмена", color = YandexColors.TextPrimary)
+                }
+            }
+        )
     }
 
     if (showEditDialog) {

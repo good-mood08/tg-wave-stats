@@ -73,6 +73,7 @@ fun SettingsScreen(
     onApplyBatchAiResponse: (String) -> Unit = {},
     onSnapshotUnresolvedPool: (List<UnresolvedTrackItem>) -> Unit = {},
     onDismissUnresolvedTrack: (String, String) -> Unit = { _, _ -> },
+    onOpenBatchRecognition: () -> Unit = {},
     onRebindService: () -> Unit,
     onRefreshEnrichments: () -> Unit,
     onExportCsv: () -> Unit,
@@ -414,16 +415,11 @@ fun SettingsScreen(
             }
         }
 
-        // Free keyless batch AI pool for unresolved tracks
+        // Sleek 1-card launcher for the full-screen Recognition Assistant
         item {
-            UnresolvedPoolCard(
-                items = state.unresolvedTracks,
-                isBusy = state.isBusy,
-                expanded = poolExpanded,
-                onToggleExpanded = { poolExpanded = !poolExpanded },
-                onSnapshotPool = onSnapshotUnresolvedPool,
-                onDismissTrack = onDismissUnresolvedTrack,
-                onApplyResponse = onApplyBatchAiResponse
+            UnresolvedPoolLauncherCard(
+                count = state.unresolvedTracks.size,
+                onOpenAssistant = onOpenBatchRecognition
             )
         }
 
@@ -616,45 +612,22 @@ private fun PermissionChecklistRow(
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun UnresolvedPoolCard(
-    items: List<UnresolvedTrackItem>,
-    isBusy: Boolean,
-    expanded: Boolean,
-    onToggleExpanded: () -> Unit,
-    onSnapshotPool: (List<UnresolvedTrackItem>) -> Unit,
-    onDismissTrack: (String, String) -> Unit,
-    onApplyResponse: (String) -> Unit
+private fun UnresolvedPoolLauncherCard(
+    count: Int,
+    onOpenAssistant: () -> Unit
 ) {
-    val ctx = LocalContext.current
-    var copiedHint by remember(items.size) { mutableStateOf(false) }
-    var pastedText by remember { mutableStateOf("") }
-
-    val fieldColors = OutlinedTextFieldDefaults.colors(
-        focusedTextColor = YandexColors.TextPrimary,
-        unfocusedTextColor = YandexColors.TextPrimary,
-        focusedBorderColor = YandexColors.Yellow,
-        unfocusedBorderColor = Color.White.copy(alpha = 0.2f),
-        focusedLabelColor = YandexColors.Yellow,
-        unfocusedLabelColor = YandexColors.TextSecondary,
-        cursorColor = YandexColors.Yellow
-    )
-
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(22.dp))
             .background(YandexColors.Surface)
+            .clickable(onClick = onOpenAssistant)
             .padding(18.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(10.dp))
-                .clickable(onClick = onToggleExpanded)
-                .padding(vertical = 2.dp),
+            modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -665,225 +638,44 @@ private fun UnresolvedPoolCard(
                     color = YandexColors.TextPrimary
                 )
                 Text(
-                    text = if (items.isNotEmpty()) {
-                        "Бесплатный разбор пула без API-ключа"
+                    text = if (count > 0) {
+                        "Разбери пачку через чат ИИ с предпросмотром «Было → Станет»"
                     } else {
-                        "Все треки уже распознаны"
+                        "Все треки уже определены"
                     },
                     color = YandexColors.TextSecondary,
                     fontSize = 12.sp
                 )
             }
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            Spacer(modifier = Modifier.width(10.dp))
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(50))
+                    .background(if (count > 0) YandexColors.YellowSoft else YandexColors.SurfaceElevated)
+                    .padding(horizontal = 11.dp, vertical = 5.dp)
             ) {
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(50))
-                        .background(if (items.isNotEmpty()) YandexColors.YellowSoft else YandexColors.SurfaceElevated)
-                        .padding(horizontal = 10.dp, vertical = 4.dp)
-                ) {
-                    Text(
-                        text = if (items.isNotEmpty()) "${items.size}" else "Все определены ✓",
-                        color = if (items.isNotEmpty()) YandexColors.Yellow else YandexColors.TextSecondary,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
                 Text(
-                    text = if (expanded) "▴" else "▾",
-                    color = YandexColors.TextMuted,
-                    fontSize = 16.sp,
-                    fontWeight = FontWeight.Bold
+                    text = if (count > 0) "$count" else "✓",
+                    color = if (count > 0) YandexColors.Yellow else YandexColors.WaveEmerald,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.ExtraBold
                 )
             }
         }
-
-        if (!expanded) return@Column
-
-        Text(
-            text = "Бесплатный разбор пула без API-ключа: скопируй список, отправь в любой чат ИИ и вставь JSON-ответ обратно.",
-            color = YandexColors.TextSecondary,
-            fontSize = 12.sp
-        )
-
-        if (items.isNotEmpty()) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(YandexColors.SurfaceElevated)
-                    .padding(10.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                items.take(5).forEach { item ->
-                    val query = "${item.primaryArtist.takeUnless { it == "Неизвестный артист" }.orEmpty()} ${item.title} песня исполнитель год".trim()
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(8.dp))
-                            .clickable {
-                                runCatching {
-                                    val encoded = URLEncoder.encode(query, "UTF-8")
-                                    ctx.startActivity(
-                                        Intent(Intent.ACTION_VIEW, Uri.parse("https://www.google.com/search?q=$encoded"))
-                                    )
-                                }
-                            }
-                            .padding(horizontal = 6.dp, vertical = 4.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = "${item.primaryArtist} — ${item.title}",
-                            color = YandexColors.TextPrimary,
-                            fontSize = 12.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f)
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            text = "Google →",
-                            color = YandexColors.Yellow,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(50))
-                                .background(Color.White.copy(alpha = 0.08f))
-                                .clickable { onDismissTrack(item.primaryArtist, item.title) }
-                                .padding(horizontal = 7.dp, vertical = 2.dp)
-                        ) {
-                            Text(
-                                text = "✓",
-                                color = YandexColors.TextSecondary,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
-                    }
-                }
-                if (items.size > 5) {
-                    Text(
-                        text = "+ ещё ${items.size - 5}",
-                        color = YandexColors.TextMuted,
-                        fontSize = 11.sp,
-                        modifier = Modifier.padding(start = 6.dp, top = 2.dp)
-                    )
-                }
-            }
-
-            Button(
-                onClick = {
-                    onSnapshotPool(items)
-                    val prompt = BatchAiPromptHelper.buildPrompt(items)
-                    val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                    cm?.setPrimaryClip(ClipData.newPlainText("TG Волна — промпт", prompt))
-                    copiedHint = true
-                },
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = YandexColors.Yellow,
-                    contentColor = YandexColors.OnYellow
-                ),
-                shape = RoundedCornerShape(50),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Text(
-                    text = if (copiedHint) "Скопировано! Выбери чат ниже (${items.size})" else "1. Скопировать промпт (${items.size} треков)",
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 12.sp
-                )
-            }
-
-            val firstTrack = items.first()
-            val firstGoogleQuery = URLEncoder.encode(
-                "${firstTrack.primaryArtist.takeUnless { it == "Неизвестный артист" }.orEmpty()} ${firstTrack.title} песня исполнитель год".trim(),
-                "UTF-8"
+        Button(
+            onClick = onOpenAssistant,
+            colors = ButtonDefaults.buttonColors(
+                containerColor = if (count > 0) YandexColors.Yellow else YandexColors.SurfaceElevated,
+                contentColor = if (count > 0) YandexColors.OnYellow else YandexColors.TextPrimary
+            ),
+            shape = RoundedCornerShape(50),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text(
+                text = if (count > 0) "Открыть помощник распознавания →" else "Посмотреть помощник",
+                fontWeight = FontWeight.Bold,
+                fontSize = 13.sp
             )
-            val quickLinks = listOf(
-                "ChatGPT" to "https://chatgpt.com/",
-                "Gemini" to "https://gemini.google.com/",
-                "DeepSeek" to "https://chat.deepseek.com/",
-                "Алиса" to "https://alice.yandex.ru/",
-                "Google" to "https://www.google.com/search?q=$firstGoogleQuery"
-            )
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                quickLinks.forEach { (label, url) ->
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(50))
-                            .background(YandexColors.SurfaceElevated)
-                            .clickable {
-                                runCatching {
-                                    ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
-                                }
-                            }
-                            .padding(horizontal = 12.dp, vertical = 7.dp)
-                    ) {
-                        Text(
-                            text = label,
-                            color = YandexColors.TextPrimary,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                    }
-                }
-            }
-
-            OutlinedTextField(
-                value = pastedText,
-                onValueChange = { pastedText = it },
-                label = { Text("3. Вставь JSON-ответ ИИ") },
-                maxLines = 5,
-                colors = fieldColors,
-                modifier = Modifier.fillMaxWidth()
-            )
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Button(
-                    onClick = {
-                        val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                        val clipText = cm?.primaryClip?.getItemAt(0)?.coerceToText(ctx)?.toString().orEmpty()
-                        if (clipText.isNotBlank()) pastedText = clipText
-                    },
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = YandexColors.SurfaceElevated,
-                        contentColor = YandexColors.TextPrimary
-                    ),
-                    shape = RoundedCornerShape(50),
-                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
-                ) {
-                    Text("Из буфера", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                }
-                Button(
-                    onClick = {
-                        val textToApply = pastedText
-                        pastedText = ""
-                        copiedHint = false
-                        onApplyResponse(textToApply)
-                    },
-                    enabled = !isBusy && pastedText.isNotBlank(),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = YandexColors.Yellow,
-                        contentColor = YandexColors.OnYellow
-                    ),
-                    shape = RoundedCornerShape(50),
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Text("Применить к базе", fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                }
-            }
         }
     }
 }

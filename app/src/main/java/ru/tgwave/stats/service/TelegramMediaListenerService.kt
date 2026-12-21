@@ -23,16 +23,27 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import ru.tgwave.stats.data.StatsRepository
 import ru.tgwave.stats.domain.CleanedTrackResult
+import ru.tgwave.stats.domain.GenreMapper
 import ru.tgwave.stats.domain.LiveNowPlaying
 import ru.tgwave.stats.domain.TelegramMetadataCleaner
 import ru.tgwave.stats.domain.TelegramPackages
 import java.io.File
 import java.io.FileOutputStream
+import java.util.Locale
 import kotlin.math.min
+
+data class ShazamCatchResult(
+    val artist: String,
+    val title: String,
+    val caughtAtMs: Long
+)
 
 class TelegramMediaListenerService : NotificationListenerService() {
 
@@ -73,7 +84,8 @@ class TelegramMediaListenerService : NotificationListenerService() {
         var playbackSpeed: Float,
         var lastKnownPositionMs: Long,
         val initialPositionMs: Long = 0L,
-        var baseListenedMs: Long = 0L
+        var baseListenedMs: Long = 0L,
+        var enrichStarted: Boolean = false
     )
 
     private var currentPlayback: TrackedPlayback? = null
@@ -127,25 +139,69 @@ class TelegramMediaListenerService : NotificationListenerService() {
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
         val notification = sbn?.notification ?: return
         val pkg = sbn.packageName ?: return
+
+        // Temporary Shazam notification catch when user tapped "Открыть Shazam" (no background overhead otherwise)
+        if (pkg == "com.shazam.android" && SystemClock.elapsedRealtime() <= shazamWatchUntilElapsedMs) {
+            handleShazamNotification(notification)
+            return
+        }
+
         val allowFuzzy = repository.fuzzyMatchingEnabled.value
         if (!TelegramPackages.isTelegramPackage(pkg, allowFuzzy)) return
 
-        val token = getMediaToken(notification)
-        if (token != null && !registeredControllers.containsKey(token)) {
+        // Zero-drain: ignore ordinary Telegram chat/channel messages that carry no MediaSession token
+        val token = getMediaToken(notification) ?: return
+        if (!registeredControllers.containsKey(token)) {
             val controller = MediaController(this, token)
             registerController(controller)
             evaluateController(controller)
-        } else {
-            refreshSessionsSafely()
         }
     }
 
     override fun onNotificationRemoved(sbn: StatusBarNotification?) {
-        val pkg = sbn?.packageName ?: return
+        val notification = sbn?.notification ?: return
+        val pkg = sbn.packageName ?: return
         val allowFuzzy = repository.fuzzyMatchingEnabled.value
-        if (TelegramPackages.isTelegramPackage(pkg, allowFuzzy)) {
-            refreshSessionsSafely()
+        if (!TelegramPackages.isTelegramPackage(pkg, allowFuzzy)) return
+        if (getMediaToken(notification) == null) return
+        refreshSessionsSafely()
+    }
+
+    private fun handleShazamNotification(notification: Notification) {
+        val extras = notification.extras ?: return
+        val rawTitle = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.trim().orEmpty()
+        val rawText = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()?.trim().orEmpty()
+        if (rawTitle.isBlank()) return
+
+        val combinedLower = "$rawTitle $rawText".lowercase(Locale.ROOT)
+        val ignoreMarkers = listOf(
+            "слушаю", "listening", "поиск", "searching", "tap to", "нажмите",
+            "не удалось", "no result", "try again", "auto shazam", "автошазам"
+        )
+        if (ignoreMarkers.any { it in combinedLower }) return
+        if (rawTitle.equals("shazam", ignoreCase = true)) return
+
+        val splitMatch = Regex("\\s+[—–\\-]\\s+").find(rawTitle)
+        val genericText = rawText.isBlank() ||
+            rawText.lowercase(Locale.ROOT).let { "shazam" in it || "найден" in it || "found" in it }
+        val (artist, title) = if (splitMatch != null && genericText) {
+            val left = rawTitle.substring(0, splitMatch.range.first).trim()
+            val right = rawTitle.substring(splitMatch.range.last + 1).trim()
+            left to right
+        } else if (rawText.isNotBlank() && !genericText) {
+            // Standard Shazam result notification: title = Track, text = Artist
+            rawText to rawTitle
+        } else {
+            return
         }
+
+        if (artist.isBlank() || title.isBlank()) return
+        _lastShazamCatch.value = ShazamCatchResult(
+            artist = artist,
+            title = title,
+            caughtAtMs = System.currentTimeMillis()
+        )
+        logDiagnostic("shazam_catch_${artist}_$title", "Shazam поймал: $artist — $title")
     }
 
     private fun refreshSessionsSafely() {
@@ -254,6 +310,17 @@ class TelegramMediaListenerService : NotificationListenerService() {
                 uiTickerJob?.cancel()
                 uiTickerJob = null
             } else if (tracked != null) {
+                if (tracked.coverBitmap == null) {
+                    val activeMeta = activeSessionToken?.let { registeredControllers[it]?.metadata }
+                    val bmp = extractBitmap(activeMeta)
+                    if (bmp != null) {
+                        tracked.coverBitmap = bmp
+                        if (tracked.localCoverUri == null) {
+                            tracked.localCoverUri = saveCoverLocally(tracked.sessionKey, bmp)
+                        }
+                    }
+                }
+                triggerPreviewEnrichIfNeeded(tracked)
                 publishLive(tracked)
                 ensureUiTickerRunning(tracked)
             }
@@ -384,15 +451,17 @@ class TelegramMediaListenerService : NotificationListenerService() {
         if (existing == null || existing.sessionKey != sessionKey || isReplayFromStart) {
             finalizeCurrentPlayback()
 
-            val bitmap = extractBitmap(metadata)
+            val ov = repository.findTrackOverride(cleaned.primaryArtist, cleaned.title)
+                ?: repository.findTrackOverride(cleaned.artistsDisplay, cleaned.title)
+            val bitmap = if (isUiObserving) extractBitmap(metadata) else null
             val savedCoverUri = if (bitmap != null) saveCoverLocally(sessionKey, bitmap) else null
 
             val tracked = TrackedPlayback(
                 sessionKey = sessionKey,
                 packageName = controller.packageName,
-                title = cleaned.title,
-                primaryArtist = cleaned.primaryArtist,
-                artistsDisplay = cleaned.artistsDisplay,
+                title = ov?.targetTitle ?: cleaned.title,
+                primaryArtist = ov?.targetPrimaryArtist ?: cleaned.primaryArtist,
+                artistsDisplay = ov?.targetArtistsDisplay ?: cleaned.artistsDisplay,
                 durationMs = durationMs,
                 startedAtEpochMs = System.currentTimeMillis(),
                 accumulatedMs = 0L,
@@ -401,6 +470,12 @@ class TelegramMediaListenerService : NotificationListenerService() {
                 committedEventId = null,
                 coverBitmap = bitmap,
                 localCoverUri = savedCoverUri,
+                remoteCoverUrl = ov?.coverUrl,
+                remoteArtistImageUrl = ov?.artistImageUrl,
+                genre = ov?.genre?.takeIf { it.isNotBlank() } ?: GenreMapper.DEFAULT_TG_GENRE,
+                releaseYear = ov?.releaseYear,
+                bpm = ov?.bpm,
+                enrichStarted = ov != null && !ov.coverUrl.isNullOrBlank(),
                 playbackStateAnchorPositionMs = rawPos.coerceAtLeast(0L),
                 playbackStateAnchorElapsedMs = anchorElapsed,
                 playbackSpeed = speed,
@@ -409,40 +484,8 @@ class TelegramMediaListenerService : NotificationListenerService() {
                 baseListenedMs = 0L
             )
             currentPlayback = tracked
-            serviceScope.launch {
-                val preview = repository.previewEnrich(tracked.primaryArtist, tracked.title)
-                if (currentPlayback === tracked) {
-                    if (!preview.coverUrl.isNullOrBlank()) {
-                        tracked.remoteCoverUrl = preview.coverUrl
-                    }
-                    if (!preview.artistImageUrl.isNullOrBlank()) {
-                        tracked.remoteArtistImageUrl = preview.artistImageUrl
-                    }
-                    tracked.genre = preview.genre
-                    if (preview.releaseYear != null) {
-                        tracked.releaseYear = preview.releaseYear
-                    }
-                    if (preview.bpm != null) {
-                        tracked.bpm = preview.bpm
-                    }
-                    val resolvedArtist = preview.canonicalArtist
-                    val shouldApplyCanonical = !resolvedArtist.isNullOrBlank() &&
-                        (tracked.primaryArtist == "Неизвестный артист" || preview.isVerified)
-                    if (shouldApplyCanonical && resolvedArtist != null) {
-                        tracked.primaryArtist = TelegramMetadataCleaner.extractPrimaryArtist(resolvedArtist)
-                        tracked.artistsDisplay = resolvedArtist
-                        if (!preview.canonicalTitle.isNullOrBlank()) {
-                            tracked.title = preview.canonicalTitle
-                        }
-                        logDiagnostic(
-                            "autores_${tracked.sessionKey}_${tracked.artistsDisplay}",
-                            "Распознан трек: ${tracked.artistsDisplay} — ${tracked.title}"
-                        )
-                    }
-                    if (isUiObserving) {
-                        publishLive(tracked)
-                    }
-                }
+            if (isUiObserving) {
+                triggerPreviewEnrichIfNeeded(tracked)
             }
             updateTickerAndPublish()
             return
@@ -476,6 +519,46 @@ class TelegramMediaListenerService : NotificationListenerService() {
             }
         }
         updateTickerAndPublish()
+    }
+
+    private fun triggerPreviewEnrichIfNeeded(tracked: TrackedPlayback) {
+        if (tracked.enrichStarted) return
+        tracked.enrichStarted = true
+        serviceScope.launch {
+            val preview = repository.previewEnrich(tracked.primaryArtist, tracked.title)
+            if (currentPlayback === tracked) {
+                if (!preview.coverUrl.isNullOrBlank()) {
+                    tracked.remoteCoverUrl = preview.coverUrl
+                }
+                if (!preview.artistImageUrl.isNullOrBlank()) {
+                    tracked.remoteArtistImageUrl = preview.artistImageUrl
+                }
+                tracked.genre = preview.genre
+                if (preview.releaseYear != null) {
+                    tracked.releaseYear = preview.releaseYear
+                }
+                if (preview.bpm != null) {
+                    tracked.bpm = preview.bpm
+                }
+                val resolvedArtist = preview.canonicalArtist
+                val shouldApplyCanonical = !resolvedArtist.isNullOrBlank() &&
+                    (tracked.primaryArtist == "Неизвестный артист" || preview.isVerified)
+                if (shouldApplyCanonical && resolvedArtist != null) {
+                    tracked.primaryArtist = TelegramMetadataCleaner.extractPrimaryArtist(resolvedArtist)
+                    tracked.artistsDisplay = resolvedArtist
+                    if (!preview.canonicalTitle.isNullOrBlank()) {
+                        tracked.title = preview.canonicalTitle
+                    }
+                    logDiagnostic(
+                        "autores_${tracked.sessionKey}_${tracked.artistsDisplay}",
+                        "Распознан трек: ${tracked.artistsDisplay} — ${tracked.title}"
+                    )
+                }
+                if (isUiObserving) {
+                    publishLive(tracked)
+                }
+            }
+        }
     }
 
     private fun updateTickerAndPublish() {
@@ -603,6 +686,14 @@ class TelegramMediaListenerService : NotificationListenerService() {
         }
 
         if (tracked.committedEventId == null && sessionListened >= thresholdMs) {
+            if (tracked.localCoverUri == null) {
+                val activeMeta = activeSessionToken?.let { registeredControllers[it]?.metadata }
+                val bmp = tracked.coverBitmap ?: extractBitmap(activeMeta)
+                if (bmp != null) {
+                    tracked.coverBitmap = bmp
+                    tracked.localCoverUri = saveCoverLocally(tracked.sessionKey, bmp)
+                }
+            }
             val finalDuration = if (tracked.durationMs > 0L) tracked.durationMs else sessionListened
             val (id, mergedBaseMs) = repository.recordOrContinuePlay(
                 title = tracked.title,
@@ -767,6 +858,60 @@ class TelegramMediaListenerService : NotificationListenerService() {
 
         @Volatile
         private var activeInstance: TelegramMediaListenerService? = null
+
+        @Volatile
+        private var shazamWatchUntilElapsedMs: Long = 0L
+
+        private val _lastShazamCatch = MutableStateFlow<ShazamCatchResult?>(null)
+        val lastShazamCatch: StateFlow<ShazamCatchResult?> = _lastShazamCatch.asStateFlow()
+
+        fun startShazamWatch(durationMs: Long = 180_000L) {
+            _lastShazamCatch.value = null
+            shazamWatchUntilElapsedMs = SystemClock.elapsedRealtime() + durationMs
+        }
+
+        fun stopShazamWatch() {
+            shazamWatchUntilElapsedMs = 0L
+            _lastShazamCatch.value = null
+        }
+
+        fun reportExternalShazamShare(artist: String, title: String) {
+            if (artist.isBlank() || title.isBlank()) return
+            _lastShazamCatch.value = ShazamCatchResult(
+                artist = artist.trim(),
+                title = title.trim(),
+                caughtAtMs = System.currentTimeMillis()
+            )
+        }
+
+        fun applyOverrideToActivePlayback(
+            oldArtist: String,
+            oldTitle: String,
+            newArtist: String,
+            newTitle: String,
+            genre: String,
+            releaseYear: Int?,
+            coverUrl: String?,
+            artistImageUrl: String?,
+            bpm: Int?
+        ) {
+            val inst = activeInstance ?: return
+            val tracked = inst.currentPlayback ?: return
+            fun norm(s: String) = s.trim().lowercase(Locale.ROOT).replace('ё', 'е')
+            val matches = norm(tracked.title) == norm(oldTitle) &&
+                (norm(tracked.primaryArtist) == norm(oldArtist) || norm(tracked.artistsDisplay) == norm(oldArtist))
+            if (!matches) return
+            tracked.primaryArtist = TelegramMetadataCleaner.extractPrimaryArtist(newArtist)
+            tracked.artistsDisplay = newArtist
+            tracked.title = newTitle
+            tracked.genre = genre
+            if (releaseYear != null) tracked.releaseYear = releaseYear
+            if (!coverUrl.isNullOrBlank()) tracked.remoteCoverUrl = coverUrl
+            if (!artistImageUrl.isNullOrBlank()) tracked.remoteArtistImageUrl = artistImageUrl
+            if (bpm != null) tracked.bpm = bpm
+            tracked.enrichStarted = true
+            inst.publishLive(tracked)
+        }
 
         fun setUiObserving(observing: Boolean) {
             isUiObserving = observing

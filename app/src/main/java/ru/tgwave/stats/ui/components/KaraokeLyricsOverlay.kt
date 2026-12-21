@@ -1,6 +1,10 @@
 package ru.tgwave.stats.ui.components
 
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
 import android.graphics.Bitmap
+import android.net.Uri
 import android.os.SystemClock
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
@@ -37,6 +41,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -69,12 +74,19 @@ import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.launch
@@ -82,7 +94,9 @@ import ru.tgwave.stats.data.LyricLine
 import ru.tgwave.stats.data.TrackLyrics
 import ru.tgwave.stats.domain.LiveNowPlaying
 import ru.tgwave.stats.ui.audio.BeatFrame
+import ru.tgwave.stats.ui.audio.detectOutputLatencyMs
 import ru.tgwave.stats.ui.theme.YandexColors
+import java.net.URLEncoder
 
 @Composable
 fun KaraokeLyricsOverlay(
@@ -101,15 +115,22 @@ fun KaraokeLyricsOverlay(
     onSkipPrevious: () -> Unit = {},
     onSkipNext: () -> Unit = {},
     onShareQuote: (List<String>) -> Unit = {},
+    onOpenRecognitionAssistant: () -> Unit = {},
+    onPasteCustomLyrics: (String) -> Unit = {},
     onRetry: () -> Unit,
     onClose: () -> Unit
 ) {
     val coroutineScope = rememberCoroutineScope()
-    var rawColors by remember(artist, title) {
-        mutableStateOf(Color(0xFF3E2A68) to Color(0xFF1A1626))
+    val prefsCtx = LocalContext.current
+    val autoLatencyMs = remember(artist, title, prefsCtx) {
+        -(detectOutputLatencyMs(prefsCtx).toLong() + 60L)
     }
-    val primaryColor by animateColorAsState(rawColors.first, tween(700), label = "karaokePrimary")
-    val secondaryColor by animateColorAsState(rawColors.second, tween(700), label = "karaokeSecondary")
+
+    var rawColors by remember(artist, title) {
+        mutableStateOf(Color(0xFF3A295F) to Color(0xFF14111E))
+    }
+    val primaryColor by animateColorAsState(rawColors.first, tween(900), label = "karaokePrimary")
+    val secondaryColor by animateColorAsState(rawColors.second, tween(900), label = "karaokeSecondary")
 
     var quoteMode by remember(artist, title) { mutableStateOf(false) }
     val selectedQuoteIndices = remember(artist, title) { mutableStateListOf<Int>() }
@@ -141,13 +162,16 @@ fun KaraokeLyricsOverlay(
         }
     }
 
+    val effectivePosMs = (smoothPosMs + autoLatencyMs).coerceAtLeast(0L)
     val hasAnyLines = lyrics != null && (lyrics.syncedLines.isNotEmpty() || lyrics.plainLines.isNotEmpty())
+    val hasSyncedLines = lyrics != null && lyrics.syncedLines.isNotEmpty()
 
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color(0xFF0B0B0F))
+            .background(Color(0xFF07070B))
     ) {
+        // Calm, steady blurred cover backdrop (no beat-driven brightness pulsing!)
         if (!coverUrl.isNullOrBlank() || directBitmap != null) {
             ArtworkImage(
                 imageUrl = coverUrl,
@@ -159,34 +183,49 @@ fun KaraokeLyricsOverlay(
                 },
                 modifier = Modifier
                     .fillMaxSize()
-                    .blur(48.dp)
-                    .alpha(0.45f)
+                    .blur(62.dp)
+                    .alpha(0.32f)
             )
         }
 
+        // Steady atmospheric reading backdrop with dark top vignette (eliminates eye-straining top flicker)
         Canvas(modifier = Modifier.fillMaxSize()) {
-            val kickGlow = if (isPlaying) beat.kick * 0.14f else 0f
             drawRect(
                 brush = Brush.verticalGradient(
                     colorStops = arrayOf(
-                        0.0f to primaryColor.copy(alpha = 0.62f + kickGlow),
-                        0.55f to secondaryColor.copy(alpha = 0.78f),
-                        1.0f to Color(0xEE09090D)
+                        0.0f to Color(0xE008080D),
+                        0.28f to secondaryColor.copy(alpha = 0.62f),
+                        0.68f to secondaryColor.copy(alpha = 0.72f),
+                        1.0f to Color(0xF507070B)
                     )
                 )
             )
-            if (isPlaying) {
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        colors = listOf(
-                            primaryColor.copy(alpha = 0.18f + beat.bass * 0.22f),
-                            Color.Transparent
-                        ),
-                        center = Offset(size.width * 0.5f, size.height * 0.34f),
-                        radius = size.maxDimension * (0.48f + beat.kick * 0.08f)
-                    )
+            // Soft static ambient glow tucked behind the middle-lower lyrics area
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(
+                        primaryColor.copy(alpha = 0.34f),
+                        Color.Transparent
+                    ),
+                    center = Offset(size.width * 0.50f, size.height * 0.58f),
+                    radius = size.maxDimension * 0.52f
+                )
+            )
+            // Delicate static contour wave line for editorial texture
+            val wavePath = Path().apply {
+                val yBase = size.height * 0.76f
+                moveTo(0f, yBase)
+                cubicTo(
+                    size.width * 0.30f, yBase - 38.dp.toPx(),
+                    size.width * 0.68f, yBase + 42.dp.toPx(),
+                    size.width, yBase - 14.dp.toPx()
                 )
             }
+            drawPath(
+                path = wavePath,
+                color = Color.White.copy(alpha = 0.045f),
+                style = Stroke(width = 1.2.dp.toPx())
+            )
         }
 
         Column(
@@ -195,11 +234,15 @@ fun KaraokeLyricsOverlay(
                 .statusBarsPadding()
                 .navigationBarsPadding()
         ) {
-            // Header: cover + title/artist + Цитата toggle + close
+            // Frosted dark-glass header card
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 18.dp, vertical = 14.dp),
+                    .padding(horizontal = 16.dp, vertical = 10.dp)
+                    .clip(RoundedCornerShape(22.dp))
+                    .background(Color(0x66101018))
+                    .border(0.8.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(22.dp))
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
@@ -207,22 +250,24 @@ fun KaraokeLyricsOverlay(
                     imageUrl = coverUrl,
                     directBitmap = directBitmap,
                     fallbackTitle = artist,
-                    cornerRadius = 10.dp,
-                    modifier = Modifier.size(44.dp)
+                    cornerRadius = 11.dp,
+                    modifier = Modifier
+                        .size(44.dp)
+                        .border(0.8.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(11.dp))
                 )
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = title,
                         color = Color.White,
-                        fontSize = 16.sp,
+                        fontSize = 15.sp,
                         fontWeight = FontWeight.ExtraBold,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = if (quoteMode) "Выбери 1–4 строки" else artist,
-                        color = if (quoteMode) YandexColors.Yellow else Color.White.copy(alpha = 0.72f),
-                        fontSize = 13.sp,
+                        text = if (quoteMode) "Выбери 1–4 строки для цитаты" else artist,
+                        color = if (quoteMode) YandexColors.Yellow else Color.White.copy(alpha = 0.68f),
+                        fontSize = 12.sp,
                         fontWeight = FontWeight.Medium,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
@@ -232,12 +277,17 @@ fun KaraokeLyricsOverlay(
                     Box(
                         modifier = Modifier
                             .clip(RoundedCornerShape(50))
-                            .background(if (quoteMode) YandexColors.Yellow else Color.White.copy(alpha = 0.14f))
+                            .background(if (quoteMode) YandexColors.Yellow else Color.White.copy(alpha = 0.12f))
+                            .border(
+                                width = 0.7.dp,
+                                color = if (quoteMode) YandexColors.Yellow else Color.White.copy(alpha = 0.16f),
+                                shape = RoundedCornerShape(50)
+                            )
                             .clickable {
                                 quoteMode = !quoteMode
                                 if (!quoteMode) selectedQuoteIndices.clear()
                             }
-                            .padding(horizontal = 11.dp, vertical = 7.dp)
+                            .padding(horizontal = 12.dp, vertical = 7.dp)
                     ) {
                         Text(
                             text = if (quoteMode) "Готово" else "Цитата",
@@ -249,9 +299,10 @@ fun KaraokeLyricsOverlay(
                 }
                 Box(
                     modifier = Modifier
-                        .size(38.dp)
+                        .size(36.dp)
                         .clip(CircleShape)
-                        .background(Color.White.copy(alpha = 0.14f))
+                        .background(Color.White.copy(alpha = 0.12f))
+                        .border(0.7.dp, Color.White.copy(alpha = 0.16f), CircleShape)
                         .clickable(onClick = onClose),
                     contentAlignment = Alignment.Center
                 ) {
@@ -259,8 +310,62 @@ fun KaraokeLyricsOverlay(
                         imageVector = AppIcons.Close,
                         contentDescription = "Закрыть",
                         tint = Color.White,
-                        modifier = Modifier.size(18.dp)
+                        modifier = Modifier.size(16.dp)
                     )
+                }
+            }
+
+            // Compact sub-header bar: mode badge + manual recognition chip + live sync calibration pill
+            if (!isLoading && hasAnyLines && !quoteMode) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 18.dp)
+                        .padding(bottom = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50))
+                                .background(
+                                    if (hasSyncedLines) YandexColors.Yellow.copy(alpha = 0.16f)
+                                    else Color.White.copy(alpha = 0.08f)
+                                )
+                                .border(
+                                    0.7.dp,
+                                    if (hasSyncedLines) YandexColors.Yellow.copy(alpha = 0.42f)
+                                    else Color.White.copy(alpha = 0.12f),
+                                    RoundedCornerShape(50)
+                                )
+                                .padding(horizontal = 9.dp, vertical = 4.dp)
+                        ) {
+                            Text(
+                                text = if (hasSyncedLines) "Караоке" else "Текст",
+                                color = if (hasSyncedLines) YandexColors.Yellow else Color.White.copy(alpha = 0.72f),
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50))
+                                .background(Color.White.copy(alpha = 0.07f))
+                                .clickable(onClick = onOpenRecognitionAssistant)
+                                .padding(horizontal = 9.dp, vertical = 4.dp)
+                        ) {
+                            Text(
+                                text = "Не тот трек?",
+                                color = Color.White.copy(alpha = 0.68f),
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
                 }
             }
 
@@ -319,7 +424,7 @@ fun KaraokeLyricsOverlay(
                         shownLyrics != null && shownLyrics.syncedLines.isNotEmpty() -> {
                             SyncedLyricsList(
                                 lines = shownLyrics.syncedLines,
-                                currentPosMs = smoothPosMs,
+                                currentPosMs = effectivePosMs,
                                 isLiveTrack = isLiveTrack,
                                 isPlaying = isPlaying,
                                 quoteMode = quoteMode,
@@ -359,33 +464,101 @@ fun KaraokeLyricsOverlay(
                         }
 
                         else -> {
-                            Box(modifier = Modifier.fillMaxSize().padding(32.dp), contentAlignment = Alignment.Center) {
+                            val ctx = LocalContext.current
+                            var pasteHint by remember(artist, title) { mutableStateOf<String?>(null) }
+                            Box(modifier = Modifier.fillMaxSize().padding(horizontal = 24.dp, vertical = 28.dp), contentAlignment = Alignment.Center) {
                                 Column(
                                     horizontalAlignment = Alignment.CenterHorizontally,
-                                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                                    verticalArrangement = Arrangement.spacedBy(12.dp)
                                 ) {
                                     Text(
                                         text = err ?: "Текст пока не найден",
                                         color = Color.White.copy(alpha = 0.90f),
-                                        fontSize = 17.sp,
+                                        fontSize = 18.sp,
                                         fontWeight = FontWeight.Bold,
                                         textAlign = TextAlign.Center
                                     )
                                     Text(
-                                        text = "Попробуй ещё раз позже или уточни название в карточке трека.",
+                                        text = "Если файл назван криво — распознай трек. Если это редкий релиз — найди текст в сети и вставь из буфера (сохранится навсегда).",
                                         color = Color.White.copy(alpha = 0.62f),
                                         fontSize = 13.sp,
+                                        lineHeight = 18.sp,
                                         textAlign = TextAlign.Center
                                     )
                                     Button(
-                                        onClick = onRetry,
+                                        onClick = onOpenRecognitionAssistant,
                                         colors = ButtonDefaults.buttonColors(
-                                            containerColor = Color.White.copy(alpha = 0.18f),
-                                            contentColor = Color.White
+                                            containerColor = YandexColors.Yellow,
+                                            contentColor = YandexColors.OnYellow
                                         ),
                                         shape = RoundedCornerShape(50)
                                     ) {
-                                        Text("Повторить", fontWeight = FontWeight.Bold)
+                                        Text("Не тот трек? Распознать песню", fontWeight = FontWeight.Bold)
+                                    }
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Button(
+                                            onClick = {
+                                                val query = URLEncoder.encode(
+                                                    "${artist.takeUnless { it == "Неизвестный артист" }.orEmpty()} $title текст песни".trim(),
+                                                    "UTF-8"
+                                                )
+                                                runCatching {
+                                                    ctx.startActivity(
+                                                        Intent(Intent.ACTION_VIEW, Uri.parse("https://www.google.com/search?q=$query"))
+                                                    )
+                                                }
+                                            },
+                                            colors = ButtonDefaults.buttonColors(
+                                                containerColor = Color.White.copy(alpha = 0.16f),
+                                                contentColor = Color.White
+                                            ),
+                                            shape = RoundedCornerShape(50),
+                                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
+                                        ) {
+                                            Text("Найти текст в сети", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                        }
+                                        Button(
+                                            onClick = {
+                                                val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                                val clipText = cm?.primaryClip?.getItemAt(0)?.coerceToText(ctx)?.toString()?.trim().orEmpty()
+                                                if (clipText.length < 12) {
+                                                    pasteHint = "Сначала скопируй текст песни (или LRC) в буфер"
+                                                } else {
+                                                    pasteHint = null
+                                                    onPasteCustomLyrics(clipText)
+                                                }
+                                            },
+                                            colors = ButtonDefaults.buttonColors(
+                                                containerColor = Color.White.copy(alpha = 0.16f),
+                                                contentColor = Color.White
+                                            ),
+                                            shape = RoundedCornerShape(50),
+                                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
+                                        ) {
+                                            Text("Вставить из буфера", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                        }
+                                    }
+                                    if (!pasteHint.isNullOrBlank()) {
+                                        Text(
+                                            text = pasteHint!!,
+                                            color = YandexColors.Yellow,
+                                            fontSize = 12.sp,
+                                            textAlign = TextAlign.Center
+                                        )
+                                    }
+                                    Button(
+                                        onClick = onRetry,
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = Color.White.copy(alpha = 0.08f),
+                                            contentColor = Color.White.copy(alpha = 0.85f)
+                                        ),
+                                        shape = RoundedCornerShape(50),
+                                        contentPadding = PaddingValues(horizontal = 18.dp, vertical = 6.dp)
+                                    ) {
+                                        Text("Повторить", fontSize = 12.sp, fontWeight = FontWeight.Medium)
                                     }
                                 }
                             }
@@ -433,8 +606,12 @@ fun KaraokeLyricsOverlay(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 22.dp, vertical = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                        .padding(horizontal = 16.dp, vertical = 10.dp)
+                        .clip(RoundedCornerShape(24.dp))
+                        .background(Color(0x59101018))
+                        .border(0.8.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(24.dp))
+                        .padding(horizontal = 18.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Box(
                         modifier = Modifier
@@ -449,12 +626,38 @@ fun KaraokeLyricsOverlay(
                             },
                         contentAlignment = Alignment.Center
                     ) {
-                        CrispProgressBar(
-                            progress = progress,
-                            color = Color.White,
-                            trackColor = Color.White.copy(alpha = 0.24f),
-                            height = 4.dp
-                        )
+                        Canvas(modifier = Modifier.fillMaxWidth().height(14.dp)) {
+                            val cy = size.height / 2f
+                            drawLine(
+                                color = Color.White.copy(alpha = 0.18f),
+                                start = Offset(0f, cy),
+                                end = Offset(size.width, cy),
+                                strokeWidth = 4.dp.toPx(),
+                                cap = StrokeCap.Round
+                            )
+                            val fillX = size.width * progress
+                            if (fillX > 0f) {
+                                drawLine(
+                                    brush = Brush.horizontalGradient(
+                                        listOf(Color.White.copy(alpha = 0.85f), YandexColors.Yellow)
+                                    ),
+                                    start = Offset(0f, cy),
+                                    end = Offset(fillX, cy),
+                                    strokeWidth = 4.dp.toPx(),
+                                    cap = StrokeCap.Round
+                                )
+                            }
+                            drawCircle(
+                                color = YandexColors.Yellow.copy(alpha = 0.30f),
+                                radius = 7.dp.toPx(),
+                                center = Offset(fillX.coerceIn(5.dp.toPx(), size.width - 5.dp.toPx()), cy)
+                            )
+                            drawCircle(
+                                color = Color.White,
+                                radius = 4.2.dp.toPx(),
+                                center = Offset(fillX.coerceIn(5.dp.toPx(), size.width - 5.dp.toPx()), cy)
+                            )
+                        }
                     }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -478,21 +681,22 @@ fun KaraokeLyricsOverlay(
 
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(28.dp, Alignment.CenterHorizontally),
+                        horizontalArrangement = Arrangement.spacedBy(26.dp, Alignment.CenterHorizontally),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Box(
                             modifier = Modifier
                                 .size(44.dp)
                                 .clip(CircleShape)
+                                .background(Color.White.copy(alpha = 0.08f))
                                 .clickable(onClick = onSkipPrevious),
                             contentAlignment = Alignment.Center
                         ) {
-                            Text("⏮", color = Color.White.copy(alpha = 0.9f), fontSize = 20.sp)
+                            Text("⏮", color = Color.White.copy(alpha = 0.92f), fontSize = 19.sp)
                         }
                         Box(
                             modifier = Modifier
-                                .size(56.dp)
+                                .size(54.dp)
                                 .clip(CircleShape)
                                 .background(Color.White)
                                 .clickable(onClick = onTogglePlayPause),
@@ -501,7 +705,7 @@ fun KaraokeLyricsOverlay(
                             Text(
                                 text = if (isPlaying) "❚❚" else "▶",
                                 color = Color.Black,
-                                fontSize = 19.sp,
+                                fontSize = 18.sp,
                                 fontWeight = FontWeight.Black
                             )
                         }
@@ -509,10 +713,11 @@ fun KaraokeLyricsOverlay(
                             modifier = Modifier
                                 .size(44.dp)
                                 .clip(CircleShape)
+                                .background(Color.White.copy(alpha = 0.08f))
                                 .clickable(onClick = onSkipNext),
                             contentAlignment = Alignment.Center
                         ) {
-                            Text("⏭", color = Color.White.copy(alpha = 0.9f), fontSize = 20.sp)
+                            Text("⏭", color = Color.White.copy(alpha = 0.92f), fontSize = 19.sp)
                         }
                     }
                 }
@@ -575,10 +780,10 @@ private fun SyncedLyricsList(
         }
     }
 
-    // Advance highlight by +480ms so the active line hits right on the first syllable
+    // No artificial rushing lead — currentPosMs already includes -220ms audio-latency offset + user calibration
     val activeIndex = remember(lines, currentPosMs, isLiveTrack) {
         if (!isLiveTrack) -1
-        else lines.indexOfLast { it.timeMs <= currentPosMs + 480L }
+        else lines.indexOfLast { it.timeMs <= currentPosMs + 30L }
     }
 
     val showIntroDots = isLiveTrack && isPlaying && lines.isNotEmpty() && (lines.first().timeMs - currentPosMs > 2_500L)
@@ -638,46 +843,75 @@ private fun SyncedLyricsList(
             )
 
             val nextLine = lines.getOrNull(idx + 1)
+            val nextTimeMs = nextLine?.timeMs ?: (line.timeMs + 4_200L)
             val showBreakDots = isActive && isPlaying && nextLine != null &&
                 (nextLine.timeMs - line.timeMs > 4_500L) &&
                 (currentPosMs - line.timeMs > 2_200L) &&
                 (nextLine.timeMs - currentPosMs > 1_200L)
 
-            Column {
-                Text(
-                    text = line.text,
-                    color = color,
-                    fontSize = if (isActive && !quoteMode) 26.sp else 23.sp,
-                    lineHeight = if (isActive && !quoteMode) 33.sp else 30.sp,
-                    fontWeight = if ((isActive && !quoteMode) || isSelected) FontWeight.ExtraBold else FontWeight.Bold,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .then(
-                            if (isSelected) {
-                                Modifier
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .background(YandexColors.Yellow.copy(alpha = 0.18f))
-                                    .border(1.dp, YandexColors.Yellow, RoundedCornerShape(12.dp))
-                                    .padding(horizontal = 10.dp, vertical = 6.dp)
-                            } else {
-                                Modifier.padding(vertical = 2.dp)
-                            }
-                        )
-                        .graphicsLayer {
-                            scaleX = scale
-                            scaleY = scale
-                            transformOrigin = TransformOrigin(0f, 0.5f)
-                        }
-                        .combinedClickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null,
-                            onClick = {
-                                if (quoteMode) onToggleQuoteIndex(idx)
-                                else if (isLiveTrack) onSeekTo(line.timeMs)
-                            },
-                            onLongClick = { onEnterQuoteMode(idx) }
-                        )
+            val itemModifier = Modifier
+                .fillMaxWidth()
+                .then(
+                    if (isSelected) {
+                        Modifier
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(YandexColors.Yellow.copy(alpha = 0.18f))
+                            .border(1.dp, YandexColors.Yellow, RoundedCornerShape(12.dp))
+                            .padding(horizontal = 10.dp, vertical = 6.dp)
+                    } else {
+                        Modifier.padding(vertical = 2.dp)
+                    }
                 )
+                .graphicsLayer {
+                    scaleX = scale
+                    scaleY = scale
+                    transformOrigin = TransformOrigin(0f, 0.5f)
+                }
+                .combinedClickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = {
+                        if (quoteMode) onToggleQuoteIndex(idx)
+                        else if (isLiveTrack) onSeekTo(line.timeMs)
+                    },
+                    onLongClick = { onEnterQuoteMode(idx) }
+                )
+
+            Column {
+                if (isActive && !quoteMode && isLiveTrack) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .width(3.5.dp)
+                                .height(28.dp)
+                                .clip(RoundedCornerShape(50))
+                                .background(
+                                    Brush.verticalGradient(
+                                        listOf(YandexColors.Yellow, YandexColors.Yellow.copy(alpha = 0.35f))
+                                    )
+                                )
+                        )
+                        WordSyncedLyricText(
+                            line = line,
+                            currentPosMs = currentPosMs,
+                            nextLineTimeMs = nextTimeMs,
+                            modifier = itemModifier.weight(1f)
+                        )
+                    }
+                } else {
+                    Text(
+                        text = line.text,
+                        color = color,
+                        fontSize = if (isActive && !quoteMode) 26.sp else 23.sp,
+                        lineHeight = if (isActive && !quoteMode) 33.sp else 30.sp,
+                        fontWeight = if ((isActive && !quoteMode) || isSelected) FontWeight.ExtraBold else FontWeight.Bold,
+                        modifier = itemModifier
+                    )
+                }
                 if (showBreakDots) {
                     Spacer(modifier = Modifier.height(6.dp))
                     InstrumentalDots()
@@ -685,6 +919,90 @@ private fun SyncedLyricsList(
             }
         }
     }
+}
+
+@Composable
+private fun WordSyncedLyricText(
+    line: LyricLine,
+    currentPosMs: Long,
+    nextLineTimeMs: Long,
+    modifier: Modifier = Modifier
+) {
+    val tokens = remember(line.text) {
+        Regex("\\S+\\s*").findAll(line.text).map { it.value }.toList()
+    }
+    val wordBounds = remember(line.timeMs, line.text, line.wordTimestampsMs, nextLineTimeMs) {
+        if (tokens.isEmpty()) return@remember emptyList<Pair<Long, Long>>()
+        val explicit = line.wordTimestampsMs
+        if (explicit != null && explicit.size == tokens.size) {
+            tokens.indices.map { i ->
+                val start = explicit[i]
+                val end = explicit.getOrNull(i + 1)
+                    ?: minOf(nextLineTimeMs, start + maxOf(450L, tokens[i].trim().length * 95L))
+                start to end.coerceAtLeast(start + 120L)
+            }
+        } else {
+            val vowels = "аеёиоуыэюяaeiouy"
+            val gapSpan = (nextLineTimeMs - line.timeMs - 140L).coerceAtLeast(800L)
+            val weights = tokens.mapIndexed { i, tok ->
+                val cleanWord = tok.trim().trimEnd('.', ',', '!', '?', ';', ':', '—', '–', '-', '"', '»', ')', ']')
+                var w = cleanWord.length + 1.4f
+                val lastChar = cleanWord.lastOrNull()?.lowercaseChar()
+                if (lastChar != null && lastChar in vowels) {
+                    w *= 1.25f
+                }
+                if (i == tokens.lastIndex && gapSpan > 2500L) {
+                    w *= 2.2f
+                }
+                w
+            }
+            val totalWeight = weights.sum().coerceAtLeast(1f)
+            val naturalSpan = if (gapSpan <= 6000L) {
+                (gapSpan * 0.92).toLong()
+            } else {
+                minOf(gapSpan, maxOf(1700L, line.text.length * 112L) + 1200L)
+            }
+            var cursor = line.timeMs
+            tokens.indices.map { i ->
+                val dur = (naturalSpan * (weights[i] / totalWeight)).toLong().coerceAtLeast(120L)
+                val start = cursor
+                val end = start + dur
+                cursor = end
+                start to end
+            }
+        }
+    }
+
+    val pos = currentPosMs
+    val styled = buildAnnotatedString {
+        tokens.forEachIndexed { idx, token ->
+            val (wStart, wEnd) = wordBounds.getOrElse(idx) { line.timeMs to nextLineTimeMs }
+            when {
+                pos >= wEnd -> withStyle(SpanStyle(color = Color.White)) { append(token) }
+                pos <= wStart -> withStyle(SpanStyle(color = Color.White.copy(alpha = 0.36f))) { append(token) }
+                else -> {
+                    val frac = ((pos - wStart).toFloat() / (wEnd - wStart).coerceAtLeast(1L).toFloat()).coerceIn(0f, 1f)
+                    val splitIdx = (frac * token.length).toInt().coerceIn(1, token.length)
+                    withStyle(SpanStyle(color = YandexColors.Yellow)) {
+                        append(token.substring(0, splitIdx))
+                    }
+                    if (splitIdx < token.length) {
+                        withStyle(SpanStyle(color = Color.White.copy(alpha = 0.72f))) {
+                            append(token.substring(splitIdx))
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    Text(
+        text = styled,
+        fontSize = 27.sp,
+        lineHeight = 34.sp,
+        fontWeight = FontWeight.Black,
+        modifier = modifier
+    )
 }
 
 @OptIn(ExperimentalFoundationApi::class)

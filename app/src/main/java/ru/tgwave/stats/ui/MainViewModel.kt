@@ -27,9 +27,11 @@ import ru.tgwave.stats.domain.PeriodReport
 import ru.tgwave.stats.domain.StatsCalculator
 import ru.tgwave.stats.domain.TrackDetailReport
 import ru.tgwave.stats.domain.YearMonthKey
+import ru.tgwave.stats.service.ShazamCatchResult
 import ru.tgwave.stats.service.TelegramMediaListenerService
 import ru.tgwave.stats.share.StatsDataExporter
 import ru.tgwave.stats.ui.audio.hasRecordAudioPermission
+import ru.tgwave.stats.ui.components.RecognitionTarget
 import java.time.LocalDate
 
 enum class AppTab(val label: String) {
@@ -95,6 +97,7 @@ data class MainUiState(
     val aiSettings: AiSettings = AiSettings(),
     val unresolvedTracks: List<UnresolvedTrackItem> = emptyList(),
     val lyricsUi: LyricsUiState = LyricsUiState(),
+    val recognitionTarget: RecognitionTarget = RecognitionTarget.Hidden,
     val isBusy: Boolean = false,
     val statusBannerMessage: String? = null,
     val showWrappedStories: Boolean = false
@@ -112,6 +115,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _selectedCalendarDate = MutableStateFlow<LocalDate?>(null)
     private val _showWrapped = MutableStateFlow(false)
     private val _lyricsUi = MutableStateFlow(LyricsUiState())
+    private val _recognitionTarget = MutableStateFlow<RecognitionTarget>(RecognitionTarget.Hidden)
     private val _isBusy = MutableStateFlow(false)
     private val _statusMsg = MutableStateFlow<String?>(null)
 
@@ -122,6 +126,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val uiState: StateFlow<MainUiState> = _uiState.asStateFlow()
 
     val liveNowPlaying: StateFlow<LiveNowPlaying?> = repository.liveNowPlaying
+    val shazamCatch: StateFlow<ShazamCatchResult?> = TelegramMediaListenerService.lastShazamCatch
 
     init {
         refreshPermissions()
@@ -136,9 +141,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 Tuple5(tab, filter, routes, showWrapped, Unit)
             }.collect { (tab, filter, routes, showWrapped, _) ->
                 val (report, recent, months, detailState, unresolved) = withContext(Dispatchers.IO) {
-                    val rep = repository.loadReport(filter)
-                    val rec = repository.loadRecentEvents(15)
-                    val m = repository.loadAvailableYearMonths()
+                    val bundle = repository.loadDashboardBundle(filter)
+                    val rep = bundle.report
+                    val rec = bundle.recentEvents
+                    val m = bundle.availableYearMonths
                     val det = when (val topRoute = routes.lastOrNull()) {
                         is DetailRoute.Artist -> DetailScreenState.Artist(
                             report = repository.loadArtistDetail(topRoute.name, filter),
@@ -155,8 +161,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         )
                         null -> null
                     }
-                    val unres = repository.loadUnresolvedTracks(40)
-                    Tuple5(rep, rec, m, det, unres)
+                    Tuple5(rep, rec, m, det, bundle.unresolvedTracks)
                 }
                 _uiState.value = _uiState.value.copy(
                     selectedTab = tab,
@@ -224,6 +229,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             _lyricsUi.collect { l ->
                 _uiState.value = _uiState.value.copy(lyricsUi = l)
+            }
+        }
+        viewModelScope.launch {
+            _recognitionTarget.collect { target ->
+                _uiState.value = _uiState.value.copy(recognitionTarget = target)
             }
         }
         viewModelScope.launch {
@@ -364,6 +374,35 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _lyricsUi.value = LyricsUiState(visible = false)
     }
 
+    fun pasteCustomLyrics(rawText: String) {
+        val cur = _lyricsUi.value
+        if (!cur.visible) return
+        val trimmed = rawText.trim()
+        if (trimmed.length < 12) {
+            _statusMsg.value = "В буфере обмена нет текста песни"
+            return
+        }
+        viewModelScope.launch {
+            val saved = withContext(Dispatchers.IO) {
+                repository.saveCustomLyrics(cur.artist, cur.title, trimmed)
+            }
+            if (saved != null) {
+                _lyricsUi.value = _lyricsUi.value.copy(
+                    lyrics = saved,
+                    isLoading = false,
+                    errorMessage = null
+                )
+                _statusMsg.value = if (saved.syncedLines.isNotEmpty()) {
+                    "Сохранено LRC-караоке для этого трека"
+                } else {
+                    "Текст сохранён на устройстве"
+                }
+            } else {
+                _statusMsg.value = "Не удалось сохранить текст"
+            }
+        }
+    }
+
     fun seekPlayback(positionMs: Long) {
         TelegramMediaListenerService.seekCurrentPlayback(positionMs)
     }
@@ -403,13 +442,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         newTitle: String,
         newGenre: String,
         newReleaseYear: Int?,
-        fetchCatalogArtwork: Boolean = true
+        fetchCatalogArtwork: Boolean = true,
+        reopenLyricsAfter: Boolean = false
     ) {
         if (newArtist.isBlank() || newTitle.isBlank()) return
         viewModelScope.launch {
             _isBusy.value = true
-            _statusMsg.value = "Сохраняем уточнённые данные трека…"
-            withContext(Dispatchers.IO) {
+            _statusMsg.value = "Проверяем по каталогу и сохраняем…"
+            val (resolvedArtist, resolvedTitle) = withContext(Dispatchers.IO) {
                 repository.applyManualTrackOverride(
                     oldPrimaryArtist = oldPrimaryArtist,
                     oldTitle = oldTitle,
@@ -420,19 +460,124 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     fetchCatalogArtwork = fetchCatalogArtwork
                 )
             }
-            // Update top route so the open TrackDetailScreen immediately shows the edited track
+            // Update top route so the open TrackDetailScreen immediately shows the canonical resolved track
             val routes = _detailRoutes.value
             val top = routes.lastOrNull()
             if (top is DetailRoute.Track) {
                 _detailRoutes.value = routes.dropLast(1) + DetailRoute.Track(
-                    artist = newArtist.trim(),
-                    title = newTitle.trim(),
+                    artist = resolvedArtist,
+                    title = resolvedTitle,
                     followLive = top.followLive
                 )
             }
+            _recognitionTarget.value = RecognitionTarget.Hidden
             _isBusy.value = false
-            _statusMsg.value = "Сохранено и защищено от перезаписи!"
+            val autoFixed = !resolvedArtist.equals(newArtist.trim(), true) || !resolvedTitle.equals(newTitle.trim(), true)
+            _statusMsg.value = if (autoFixed) {
+                "Уточнено и запомнено: $resolvedArtist — $resolvedTitle"
+            } else {
+                "Запомнено: $resolvedArtist — $resolvedTitle"
+            }
+            if (reopenLyricsAfter) {
+                openLyrics(
+                    artist = resolvedArtist,
+                    title = resolvedTitle,
+                    coverUrl = null,
+                    durationMs = _lyricsUi.value.durationMs,
+                    followLive = _lyricsUi.value.followLive,
+                    forceRefresh = true
+                )
+            }
         }
+    }
+
+    fun handleExternalSharedTrack(artist: String, title: String) {
+        val cleanArtist = artist.trim()
+        val cleanTitle = title.trim()
+        if (cleanArtist.isBlank() || cleanTitle.isBlank()) return
+        ru.tgwave.stats.service.TelegramMediaListenerService.reportExternalShazamShare(cleanArtist, cleanTitle)
+        if (_recognitionTarget.value !is RecognitionTarget.SingleTrack) {
+            val lyr = _lyricsUi.value
+            val activeDetail = _uiState.value.activeDetail as? DetailScreenState.Track
+            val live = liveNowPlaying.value
+            val recent = _uiState.value.recentEvents.firstOrNull()
+            when {
+                lyr.visible -> openTrackRecognition(
+                    primaryArtist = ru.tgwave.stats.domain.TelegramMetadataCleaner.extractPrimaryArtist(lyr.artist),
+                    displayArtist = lyr.artist,
+                    title = lyr.title,
+                    genre = ru.tgwave.stats.domain.GenreMapper.DEFAULT_TG_GENRE,
+                    releaseYear = null,
+                    durationMs = lyr.durationMs,
+                    reopenLyricsAfter = true
+                )
+                activeDetail != null -> openTrackRecognition(
+                    primaryArtist = activeDetail.report.primaryArtist,
+                    displayArtist = activeDetail.report.artistName,
+                    title = activeDetail.report.title,
+                    genre = activeDetail.report.genre,
+                    releaseYear = activeDetail.report.releaseYear,
+                    durationMs = activeDetail.report.recentPlays.firstOrNull { it.durationMs > 0L }?.durationMs ?: 0L,
+                    reopenLyricsAfter = false
+                )
+                live != null -> openTrackRecognition(
+                    primaryArtist = ru.tgwave.stats.domain.TelegramMetadataCleaner.extractPrimaryArtist(live.artist),
+                    displayArtist = live.artist,
+                    title = live.title,
+                    genre = live.genre ?: ru.tgwave.stats.domain.GenreMapper.DEFAULT_TG_GENRE,
+                    releaseYear = live.releaseYear,
+                    durationMs = live.durationMs,
+                    reopenLyricsAfter = false
+                )
+                recent != null -> openTrackRecognition(
+                    primaryArtist = recent.primaryArtist,
+                    displayArtist = recent.artistsDisplay,
+                    title = recent.title,
+                    genre = recent.genre,
+                    releaseYear = recent.releaseYear,
+                    durationMs = recent.durationMs,
+                    reopenLyricsAfter = false
+                )
+                else -> _statusMsg.value = "Получено из Shazam: $cleanArtist — $cleanTitle"
+            }
+        }
+    }
+
+    fun openBatchRecognition() {
+        _recognitionTarget.value = RecognitionTarget.UnresolvedPool
+    }
+
+    fun openTrackRecognition(
+        primaryArtist: String,
+        displayArtist: String,
+        title: String,
+        genre: String,
+        releaseYear: Int?,
+        durationMs: Long = 0L,
+        reopenLyricsAfter: Boolean = false
+    ) {
+        _recognitionTarget.value = RecognitionTarget.SingleTrack(
+            primaryArtist = primaryArtist,
+            displayArtist = displayArtist,
+            title = title,
+            genre = genre,
+            releaseYear = releaseYear,
+            durationMs = durationMs,
+            reopenLyricsAfter = reopenLyricsAfter
+        )
+    }
+
+    fun closeRecognitionAssistant() {
+        TelegramMediaListenerService.stopShazamWatch()
+        _recognitionTarget.value = RecognitionTarget.Hidden
+    }
+
+    fun startShazamWatch() {
+        TelegramMediaListenerService.startShazamWatch(180_000L)
+    }
+
+    fun stopShazamWatch() {
+        TelegramMediaListenerService.stopShazamWatch()
     }
 
     fun openDateEvents(dateIso: String) {
@@ -645,6 +790,33 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun dismissStatusMessage() {
         _statusMsg.value = null
+    }
+
+    fun deleteEvent(id: Long) {
+        viewModelScope.launch {
+            val removed = withContext(Dispatchers.IO) { repository.deleteEvent(id) }
+            _statusMsg.value = if (removed > 0) "Удалено: $removed прослушиваний" else "Запись не найдена"
+        }
+    }
+
+    fun deleteTrack(artist: String, title: String) {
+        viewModelScope.launch {
+            val removed = withContext(Dispatchers.IO) { repository.deleteTrack(artist, title) }
+            if (_detailRoutes.value.lastOrNull() is DetailRoute.Track) {
+                popDetail()
+            }
+            _statusMsg.value = if (removed > 0) "Удалено: $removed прослушиваний" else "Трек не найден"
+        }
+    }
+
+    fun deleteArtist(artist: String) {
+        viewModelScope.launch {
+            val removed = withContext(Dispatchers.IO) { repository.deleteArtist(artist) }
+            if (_detailRoutes.value.lastOrNull() is DetailRoute.Artist) {
+                popDetail()
+            }
+            _statusMsg.value = if (removed > 0) "Удалено: $removed прослушиваний" else "Исполнитель не найден"
+        }
     }
 
     private data class Tuple5<A, B, C, D, E>(

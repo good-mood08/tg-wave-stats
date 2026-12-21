@@ -122,7 +122,7 @@ object TelegramMetadataCleaner {
         }
 
         var cleanedTitle = sanitizeText(titleRawTrimmed)
-        var cleanedArtist = sanitizeText(artistRawTrimmed)
+        var cleanedArtist = stripBandPrefix(sanitizeText(artistRawTrimmed))
 
         val artistLooksJunk = isJunkArtist(artistRawTrimmed, cleanedArtist)
         if (artistLooksJunk) {
@@ -133,7 +133,7 @@ object TelegramMetadataCleaner {
         if (cleanedArtist.isEmpty() && cleanedTitle.isNotEmpty()) {
             val split = splitArtistAndTitle(cleanedTitle)
             if (split != null) {
-                cleanedArtist = split.first
+                cleanedArtist = stripBandPrefix(split.first)
                 cleanedTitle = split.second
             }
         } else if (cleanedArtist.isNotEmpty() && cleanedTitle.isNotEmpty()) {
@@ -198,6 +198,57 @@ object TelegramMetadataCleaner {
         return t
     }
 
+    fun normalizeHomoglyphs(input: String): String {
+        if (input.isBlank()) return input
+        val latToCyr = mapOf(
+            'a' to 'а', 'A' to 'А', 'c' to 'с', 'C' to 'С', 'e' to 'е', 'E' to 'Е',
+            'o' to 'о', 'O' to 'О', 'p' to 'р', 'P' to 'Р', 'x' to 'х', 'X' to 'Х',
+            'y' to 'у', 'Y' to 'У', 'k' to 'к', 'K' to 'К', 'M' to 'М', 'T' to 'Т',
+            'B' to 'В', 'H' to 'Н'
+        )
+        val cyrToLat = mapOf(
+            'а' to 'a', 'А' to 'A', 'с' to 'c', 'С' to 'C', 'е' to 'e', 'Е' to 'E',
+            'о' to 'o', 'О' to 'O', 'р' to 'p', 'Р' to 'P', 'х' to 'x', 'Х' to 'X',
+            'у' to 'y', 'У' to 'Y', 'к' to 'k', 'К' to 'K', 'М' to 'M', 'Т' to 'T',
+            'В' to 'B', 'Н' to 'H'
+        )
+        return Regex("[\\p{L}]+").replace(input) { m ->
+            val word = m.value
+            var cyr = 0
+            var lat = 0
+            for (ch in word) {
+                if (ch in 'А'..'я' || ch == 'ё' || ch == 'Ё') cyr++
+                else if (ch in 'a'..'z' || ch in 'A'..'Z') lat++
+            }
+            when {
+                cyr > 0 && lat > 0 && cyr >= lat -> buildString(word.length) {
+                    for (ch in word) append(latToCyr[ch] ?: ch)
+                }
+                cyr > 0 && lat > 0 -> buildString(word.length) {
+                    for (ch in word) append(cyrToLat[ch] ?: ch)
+                }
+                else -> word
+            }
+        }
+    }
+
+    private val bracketModifierRegex = Regex(
+        "\\s*[\\[(][^\\])]*\\b(?:slowed|reverb|sped\\s*up|speed\\s*up|nightcore|daycore|tiktok|tik\\s*tok|bass\\s*boost(?:ed)?|8d|remix|bootleg|mashup|edit|extended|radio\\s+edit|clean\\s+version|explicit|official|audio|video|lyrics?|visualizer|hd|hq|prod\\.?)[^\\])]*[\\])]",
+        RegexOption.IGNORE_CASE
+    )
+    private val bareModifierTailRegex = Regex(
+        "(?i)(?:[\\s\\-–—+&(]+)(?:slowed|reverb|s\\+r|sped\\s*up|speed\\s*up|nightcore|daycore|tiktok(?:\\s+version|\\s+remix)?|tik\\s*tok|bass\\s*boost(?:ed)?|8d(?:\\s+audio)?|phonk\\s+remix|remix|bootleg|mashup|edit|extended|radio\\s+edit|clean\\s+version|explicit)\\b.*"
+    )
+
+    fun stripBareModifiers(title: String): String {
+        val t = title.trim()
+        if (t.isBlank()) return t
+        var s = bracketModifierRegex.replace(t, " ")
+        s = bareModifierTailRegex.replace(s, "")
+        s = multiSpaceRegex.replace(s, " ").trim().trim(' ', '-', '–', '—', '|', '_', '.', ',', '+')
+        return if (s.length >= 2 && s.any { it.isLetterOrDigit() }) s else t
+    }
+
     private fun sanitizeText(input: String): String {
         if (input.isBlank()) return ""
         var s = input.trim()
@@ -209,6 +260,7 @@ object TelegramMetadataCleaner {
         if (s.contains('_')) {
             s = s.replace('_', ' ')
         }
+        s = normalizeHomoglyphs(s)
         s = bitrateBracketRegex.replace(s, "")
         s = urlDomainRegex.replace(s, "")
         s = standaloneBitrateRegex.replace(s, "")
@@ -253,6 +305,23 @@ object TelegramMetadataCleaner {
         return null
     }
 
+    private val bandPrefixRegex = Regex(
+        "^(?:(?:песня|текст|трек)\\s+)?(?:групп[аы]|гр\\.?|проект|ансамбль|виа|band)\\s+",
+        RegexOption.IGNORE_CASE
+    )
+    private val quoteTrimChars = charArrayOf(' ', '"', '\'', '«', '»', '„', '“', '”', '‚', '‘', '’')
+
+    fun stripBandPrefix(artist: String): String {
+        val trimmed = artist.trim(*quoteTrimChars)
+        if (trimmed.isBlank()) return ""
+        val withoutPrefix = bandPrefixRegex.replace(trimmed, "").trim(*quoteTrimChars)
+        return if (withoutPrefix.length >= 2 && withoutPrefix.any { it.isLetterOrDigit() }) {
+            withoutPrefix
+        } else {
+            trimmed
+        }
+    }
+
     fun extractPrimaryArtist(artistsDisplay: String): String {
         if (artistsDisplay.isBlank() || artistsDisplay == "Неизвестный артист") {
             return "Неизвестный артист"
@@ -260,6 +329,7 @@ object TelegramMetadataCleaner {
         val withoutParenFeat = featParenRegex.replace(artistsDisplay, "").trim()
         val parts = featSplitRegex.split(withoutParenFeat)
         val first = parts.firstOrNull { it.isNotBlank() }?.trim()
-        return if (first.isNullOrBlank()) artistsDisplay else first
+        val candidate = if (first.isNullOrBlank()) artistsDisplay else first
+        return stripBandPrefix(candidate).ifBlank { candidate }
     }
 }

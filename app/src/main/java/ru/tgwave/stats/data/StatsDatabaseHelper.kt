@@ -35,6 +35,19 @@ data class LyricsRecord(
     val updatedAt: Long
 )
 
+data class TrackOverrideRecord(
+    val aliasKey: String,
+    val targetPrimaryArtist: String,
+    val targetArtistsDisplay: String,
+    val targetTitle: String,
+    val genre: String,
+    val releaseYear: Int?,
+    val coverUrl: String?,
+    val artistImageUrl: String?,
+    val bpm: Int?,
+    val updatedAt: Long
+)
+
 class StatsDatabaseHelper(context: Context) : SQLiteOpenHelper(
     context.applicationContext,
     DB_NAME,
@@ -86,6 +99,26 @@ class StatsDatabaseHelper(context: Context) : SQLiteOpenHelper(
         )
 
         createLyricsTable(db)
+        createOverridesTable(db)
+    }
+
+    private fun createOverridesTable(db: SQLiteDatabase) {
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS $TABLE_OVERRIDES (
+                alias_key TEXT PRIMARY KEY,
+                target_primary_artist TEXT NOT NULL,
+                target_artists_display TEXT NOT NULL,
+                target_title TEXT NOT NULL,
+                genre TEXT NOT NULL,
+                release_year INTEGER,
+                cover_url TEXT,
+                artist_image_url TEXT,
+                bpm INTEGER,
+                updated_at INTEGER NOT NULL
+            )
+            """.trimIndent()
+        )
     }
 
     private fun createLyricsTable(db: SQLiteDatabase) {
@@ -118,9 +151,12 @@ class StatsDatabaseHelper(context: Context) : SQLiteOpenHelper(
             runCatching { db.execSQL("ALTER TABLE $TABLE_CACHE ADD COLUMN is_verified INTEGER NOT NULL DEFAULT 0") }
             runCatching { createLyricsTable(db) }
         }
+        if (oldVersion < 5) {
+            runCatching { createOverridesTable(db) }
+        }
     }
 
-    fun insertEvent(event: ListeningEvent): Long {
+    fun insertEvent(event: ListeningEvent, manualOverride: Boolean = false): Long {
         val values = ContentValues().apply {
             put("title", event.title)
             put("primary_artist", event.primaryArtist)
@@ -135,6 +171,7 @@ class StatsDatabaseHelper(context: Context) : SQLiteOpenHelper(
             if (event.releaseYear != null) put("release_year", event.releaseYear) else putNull("release_year")
             if (event.bpm != null) put("bpm", event.bpm) else putNull("bpm")
             put("is_demo", if (event.isDemo) 1 else 0)
+            put("manual_override", if (manualOverride) 1 else 0)
         }
         return writableDatabase.insert(TABLE_EVENTS, null, values)
     }
@@ -437,22 +474,116 @@ class StatsDatabaseHelper(context: Context) : SQLiteOpenHelper(
         }
         val newLookupKey = "${newPrimary.lowercase(Locale.ROOT)}::${cleanTitle.lowercase(Locale.ROOT)}"
         val oldLookupKey = "${oldPrimaryArtist.trim().lowercase(Locale.ROOT)}::${oldTitle.trim().lowercase(Locale.ROOT)}"
+        val finalGenre = newGenre.trim().ifBlank { GenreMapper.DEFAULT_TG_GENRE }
+        val finalYear = newReleaseYear?.takeIf { it in 1900..2035 }
+        val now = System.currentTimeMillis()
         val record = EnrichmentRecord(
             lookupKey = newLookupKey,
             canonicalArtist = cleanArtist,
             canonicalTitle = cleanTitle,
-            genre = newGenre.trim().ifBlank { GenreMapper.DEFAULT_TG_GENRE },
+            genre = finalGenre,
             coverUrl = coverUrl,
             artistImageUrl = artistImageUrl,
-            releaseYear = newReleaseYear?.takeIf { it in 1900..2035 },
+            releaseYear = finalYear,
             bpm = bpm,
             isVerified = true,
-            updatedAt = System.currentTimeMillis()
+            updatedAt = now
         )
         putCachedEnrichment(record)
         if (oldLookupKey != newLookupKey) {
             putCachedEnrichment(record.copy(lookupKey = oldLookupKey))
         }
+
+        // Permanently remember alias -> canonical mapping (including stripped band prefix & chained edits)
+        val oldAliasKeys = linkedSetOf(
+            overrideAliasKey(oldPrimaryArtist, oldTitle),
+            overrideAliasKey(TelegramMetadataCleaner.stripBandPrefix(oldPrimaryArtist), oldTitle),
+            overrideAliasKey(newPrimary, cleanTitle),
+            overrideAliasKey(cleanArtist, cleanTitle)
+        )
+        val ovValues = ContentValues().apply {
+            put("target_primary_artist", newPrimary)
+            put("target_artists_display", cleanArtist)
+            put("target_title", cleanTitle)
+            put("genre", finalGenre)
+            if (finalYear != null) put("release_year", finalYear) else putNull("release_year")
+            if (!coverUrl.isNullOrBlank()) put("cover_url", coverUrl)
+            if (!artistImageUrl.isNullOrBlank()) put("artist_image_url", artistImageUrl)
+            if (bpm != null) put("bpm", bpm)
+            put("updated_at", now)
+        }
+        // Keep existing chained aliases pointing to the old track updated to the new canonical target
+        val oldNormPrimary = normForMatch(oldPrimaryArtist)
+        val oldNormTitle = normForMatch(oldTitle)
+        val chainedKeys = mutableListOf<String>()
+        runCatching {
+            db.query(
+                TABLE_OVERRIDES,
+                arrayOf("alias_key", "target_primary_artist", "target_artists_display", "target_title"),
+                null,
+                null,
+                null,
+                null,
+                null
+            ).use { c ->
+                while (c.moveToNext()) {
+                    val key = c.getString(0) ?: continue
+                    val tp = normForMatch(c.getString(1).orEmpty())
+                    val td = normForMatch(c.getString(2).orEmpty())
+                    val tt = normForMatch(c.getString(3).orEmpty())
+                    if (tt == oldNormTitle && (tp == oldNormPrimary || td == oldNormPrimary)) {
+                        chainedKeys.add(key)
+                    }
+                }
+            }
+        }
+        for (ck in chainedKeys) {
+            db.update(TABLE_OVERRIDES, ovValues, "alias_key = ?", arrayOf(ck))
+        }
+        for (ak in oldAliasKeys) {
+            val row = ContentValues(ovValues).apply { put("alias_key", ak) }
+            db.insertWithOnConflict(TABLE_OVERRIDES, null, row, SQLiteDatabase.CONFLICT_REPLACE)
+        }
+    }
+
+    private fun overrideAliasKey(artist: String, title: String): String =
+        "${normForMatch(artist)}::${normForMatch(title)}"
+
+    fun getTrackOverride(artist: String, title: String): TrackOverrideRecord? {
+        val candidates = linkedSetOf(
+            overrideAliasKey(artist, title),
+            overrideAliasKey(TelegramMetadataCleaner.stripBandPrefix(artist), title),
+            overrideAliasKey(TelegramMetadataCleaner.extractPrimaryArtist(artist), title)
+        )
+        for (key in candidates) {
+            readableDatabase.query(
+                TABLE_OVERRIDES,
+                null,
+                "alias_key = ?",
+                arrayOf(key),
+                null,
+                null,
+                null
+            ).use { c ->
+                if (c.moveToFirst()) {
+                    val ryIdx = c.getColumnIndexOrThrow("release_year")
+                    val bpmIdx = c.getColumnIndexOrThrow("bpm")
+                    return TrackOverrideRecord(
+                        aliasKey = c.getString(c.getColumnIndexOrThrow("alias_key")),
+                        targetPrimaryArtist = c.getString(c.getColumnIndexOrThrow("target_primary_artist")),
+                        targetArtistsDisplay = c.getString(c.getColumnIndexOrThrow("target_artists_display")),
+                        targetTitle = c.getString(c.getColumnIndexOrThrow("target_title")),
+                        genre = c.getString(c.getColumnIndexOrThrow("genre")),
+                        releaseYear = if (!c.isNull(ryIdx)) c.getInt(ryIdx) else null,
+                        coverUrl = c.getString(c.getColumnIndexOrThrow("cover_url")),
+                        artistImageUrl = c.getString(c.getColumnIndexOrThrow("artist_image_url")),
+                        bpm = if (!c.isNull(bpmIdx)) c.getInt(bpmIdx) else null,
+                        updatedAt = c.getLong(c.getColumnIndexOrThrow("updated_at"))
+                    )
+                }
+            }
+        }
+        return null
     }
 
     fun markTrackAsVerified(primaryArtist: String, title: String) {
@@ -466,6 +597,33 @@ class StatsDatabaseHelper(context: Context) : SQLiteOpenHelper(
         if (matchedIds.isEmpty()) return
         val values = ContentValues().apply { put("manual_override", 1) }
         db.update(TABLE_EVENTS, values, "id IN (${matchedIds.joinToString(",")})", null)
+    }
+
+    fun deleteEventById(id: Long): Int =
+        writableDatabase.delete(TABLE_EVENTS, "id = ?", arrayOf(id.toString()))
+
+    fun deleteTrackEvents(artist: String, title: String): Int {
+        val db = writableDatabase
+        val ids = findMatchingEventIds(db, artist, title, onlyNonManual = false)
+        if (ids.isEmpty()) return 0
+        return db.delete(TABLE_EVENTS, "id IN (${ids.joinToString(",")})", null)
+    }
+
+    fun deleteArtistEvents(artist: String): Int {
+        val db = writableDatabase
+        val target = normForMatch(artist)
+        val ids = mutableListOf<Long>()
+        db.rawQuery("SELECT id, primary_artist, artists_display FROM $TABLE_EVENTS", null).use { c ->
+            while (c.moveToNext()) {
+                if (normForMatch(c.getString(1).orEmpty()) == target ||
+                    normForMatch(c.getString(2).orEmpty()) == target
+                ) {
+                    ids.add(c.getLong(0))
+                }
+            }
+        }
+        if (ids.isEmpty()) return 0
+        return db.delete(TABLE_EVENTS, "id IN (${ids.joinToString(",")})", null)
     }
 
     fun getAllEvents(limit: Int? = null): List<ListeningEvent> {
@@ -700,13 +858,15 @@ class StatsDatabaseHelper(context: Context) : SQLiteOpenHelper(
         writableDatabase.delete(TABLE_EVENTS, null, null)
         writableDatabase.delete(TABLE_CACHE, null, null)
         runCatching { writableDatabase.delete(TABLE_LYRICS, null, null) }
+        runCatching { writableDatabase.delete(TABLE_OVERRIDES, null, null) }
     }
 
     companion object {
         private const val DB_NAME = "tg_wave_stats.db"
-        private const val DB_VERSION = 4
+        private const val DB_VERSION = 5
         private const val TABLE_EVENTS = "listening_events"
         private const val TABLE_CACHE = "enrichment_cache"
         private const val TABLE_LYRICS = "lyrics_cache"
+        private const val TABLE_OVERRIDES = "track_overrides"
     }
 }
