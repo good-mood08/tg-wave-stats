@@ -61,6 +61,7 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
@@ -94,7 +95,6 @@ import ru.tgwave.stats.data.LyricLine
 import ru.tgwave.stats.data.TrackLyrics
 import ru.tgwave.stats.domain.LiveNowPlaying
 import ru.tgwave.stats.ui.audio.BeatFrame
-import ru.tgwave.stats.ui.audio.detectOutputLatencyMs
 import ru.tgwave.stats.ui.theme.YandexColors
 import java.net.URLEncoder
 
@@ -121,10 +121,6 @@ fun KaraokeLyricsOverlay(
     onClose: () -> Unit
 ) {
     val coroutineScope = rememberCoroutineScope()
-    val prefsCtx = LocalContext.current
-    val autoLatencyMs = remember(artist, title, prefsCtx) {
-        -(detectOutputLatencyMs(prefsCtx).toLong() + 60L)
-    }
 
     var rawColors by remember(artist, title) {
         mutableStateOf(Color(0xFF3A295F) to Color(0xFF14111E))
@@ -138,31 +134,30 @@ fun KaraokeLyricsOverlay(
     val isPlaying = isLiveTrack && liveNowPlaying?.isPlaying == true
     val durMs = if (isLiveTrack) (liveNowPlaying?.durationMs ?: 0L) else 0L
 
-    // Smooth 60fps interpolated position synced directly to service elapsedRealtime timestamp
+    // Smooth 60fps interpolated position reading (pos, ts, speed) atomically from the same snapshot
     val livePosInput = liveNowPlaying?.positionMs ?: 0L
     val serviceTs = liveNowPlaying?.positionTimestampElapsedMs ?: 0L
     val speed = liveNowPlaying?.playbackSpeed?.takeIf { it > 0f } ?: 1f
-    var localAnchorElapsedMs by remember(artist, title) { mutableLongStateOf(SystemClock.elapsedRealtime()) }
-    LaunchedEffect(livePosInput, serviceTs, isPlaying, artist, title) {
-        localAnchorElapsedMs = if (serviceTs > 0L) serviceTs else SystemClock.elapsedRealtime()
-    }
+    val latestClock by rememberUpdatedState(Triple(livePosInput, serviceTs, speed))
+    val latestDurMs by rememberUpdatedState(durMs)
 
     var smoothPosMs by remember(artist, title) { mutableLongStateOf(livePosInput) }
-    LaunchedEffect(isPlaying, artist, title, livePosInput, localAnchorElapsedMs, speed) {
+    LaunchedEffect(isPlaying, artist, title) {
         if (!isPlaying) {
-            smoothPosMs = livePosInput
+            smoothPosMs = latestClock.first
             return@LaunchedEffect
         }
         while (true) {
             withFrameNanos {
-                val delta = (SystemClock.elapsedRealtime() - localAnchorElapsedMs).coerceAtLeast(0L)
-                val next = livePosInput + (delta * speed).toLong()
-                smoothPosMs = if (durMs > 0L) next.coerceIn(0L, durMs) else next
+                val (pos, ts, spd) = latestClock
+                val maxDur = latestDurMs
+                val delta = if (ts > 0L) (SystemClock.elapsedRealtime() - ts).coerceIn(0L, 4000L) else 0L
+                val next = pos + (delta * spd).toLong()
+                smoothPosMs = if (maxDur > 0L) next.coerceIn(0L, maxDur) else next
             }
         }
     }
 
-    val effectivePosMs = (smoothPosMs + autoLatencyMs).coerceAtLeast(0L)
     val hasAnyLines = lyrics != null && (lyrics.syncedLines.isNotEmpty() || lyrics.plainLines.isNotEmpty())
     val hasSyncedLines = lyrics != null && lyrics.syncedLines.isNotEmpty()
 
@@ -424,7 +419,7 @@ fun KaraokeLyricsOverlay(
                         shownLyrics != null && shownLyrics.syncedLines.isNotEmpty() -> {
                             SyncedLyricsList(
                                 lines = shownLyrics.syncedLines,
-                                currentPosMs = effectivePosMs,
+                                currentPosMs = smoothPosMs,
                                 isLiveTrack = isLiveTrack,
                                 isPlaying = isPlaying,
                                 quoteMode = quoteMode,
@@ -780,10 +775,10 @@ private fun SyncedLyricsList(
         }
     }
 
-    // No artificial rushing lead — currentPosMs already includes -220ms audio-latency offset + user calibration
+    // Neutral sync matched directly to MediaSession playback clock (+60ms visual transition ease)
     val activeIndex = remember(lines, currentPosMs, isLiveTrack) {
         if (!isLiveTrack) -1
-        else lines.indexOfLast { it.timeMs <= currentPosMs + 30L }
+        else lines.indexOfLast { it.timeMs <= currentPosMs + 60L }
     }
 
     val showIntroDots = isLiveTrack && isPlaying && lines.isNotEmpty() && (lines.first().timeMs - currentPosMs > 2_500L)
@@ -895,12 +890,23 @@ private fun SyncedLyricsList(
                                     )
                                 )
                         )
-                        WordSyncedLyricText(
-                            line = line,
-                            currentPosMs = currentPosMs,
-                            nextLineTimeMs = nextTimeMs,
-                            modifier = itemModifier.weight(1f)
-                        )
+                        if (line.wordTimestampsMs != null) {
+                            WordSyncedLyricText(
+                                line = line,
+                                currentPosMs = currentPosMs,
+                                nextLineTimeMs = nextTimeMs,
+                                modifier = itemModifier.weight(1f)
+                            )
+                        } else {
+                            Text(
+                                text = line.text,
+                                color = Color.White,
+                                fontSize = 27.sp,
+                                lineHeight = 34.sp,
+                                fontWeight = FontWeight.Black,
+                                modifier = itemModifier.weight(1f)
+                            )
+                        }
                     }
                 } else {
                     Text(
