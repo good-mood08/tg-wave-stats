@@ -186,9 +186,8 @@ fun KaraokeLyricsOverlay(
             )
         }
 
-        // Slowly undulating silk sound-wave ribbons + rotating translucent vinyl turntable (no top strobe)
-        val bgVinylSpin = rememberVinylSpinState(spinning = isPlaying, durationMs = 14_000)
-        val bgWaveTransition = rememberInfiniteTransition(label = "karaokeSilkWaves")
+        // Intimate Live Concert Vocal Stage: swaying diagonal spotlight cones + drifting bokeh sparks + silk waves (zero vinyl, zero top flicker)
+        val bgWaveTransition = rememberInfiniteTransition(label = "karaokeStage")
         val bgWavePhase = bgWaveTransition.animateFloat(
             initialValue = 0f,
             targetValue = (2.0 * PI).toFloat(),
@@ -198,6 +197,17 @@ fun KaraokeLyricsOverlay(
             ),
             label = "wavePhase"
         )
+        val ripplePhase = if (isPlaying) {
+            bgWaveTransition.animateFloat(
+                initialValue = 0f,
+                targetValue = 1f,
+                animationSpec = infiniteRepeatable(
+                    animation = tween(durationMillis = 2_400, easing = LinearEasing),
+                    repeatMode = RepeatMode.Restart
+                ),
+                label = "vocalRipple"
+            )
+        } else null
         Canvas(modifier = Modifier.fillMaxSize()) {
             val w = size.width
             val h = size.height
@@ -206,29 +216,73 @@ fun KaraokeLyricsOverlay(
             drawRect(
                 brush = Brush.verticalGradient(
                     colorStops = arrayOf(
-                        0.0f to Color(0xE807070B),
-                        0.26f to secondaryColor.copy(alpha = 0.56f),
+                        0.0f to Color(0xEB07070B),
+                        0.28f to secondaryColor.copy(alpha = 0.56f),
                         0.72f to secondaryColor.copy(alpha = 0.74f),
                         1.0f to Color(0xF806060A)
                     )
                 )
             )
 
-            // Large subtle rotating vinyl platter peeking from the right side behind the lyrics
-            val platterCenter = Offset(w * 0.94f, h * 0.48f)
-            val platterRadius = w * 0.48f
-            drawGroovedVinylDisc(
-                center = platterCenter,
-                radius = platterRadius,
-                labelColor = primaryColor.copy(alpha = 0.34f),
-                rotationDeg = bgVinylSpin.value
+            // Dual softly swaying diagonal volumetric stage spotlight beams from upper corners
+            val swayL = sin(phase.toDouble()).toFloat() * w * 0.08f
+            val swayR = sin((phase + 1.8f).toDouble()).toFloat() * w * 0.08f
+            val beamLeft = Path().apply {
+                moveTo(w * 0.06f, -h * 0.04f)
+                lineTo(w * 0.24f, -h * 0.04f)
+                lineTo(w * 0.68f + swayL, h * 0.88f)
+                lineTo(w * 0.14f + swayL, h * 0.88f)
+                close()
+            }
+            val beamRight = Path().apply {
+                moveTo(w * 0.76f, -h * 0.04f)
+                lineTo(w * 0.94f, -h * 0.04f)
+                lineTo(w * 0.86f + swayR, h * 0.88f)
+                lineTo(w * 0.32f + swayR, h * 0.88f)
+                close()
+            }
+            drawPath(
+                path = beamLeft,
+                brush = Brush.verticalGradient(
+                    colors = listOf(Color.Transparent, primaryColor.copy(alpha = 0.11f), Color.Transparent),
+                    startY = h * 0.10f,
+                    endY = h * 0.88f
+                )
             )
-            // Dark translucent veil over platter so lyric contrast stays razor sharp
-            drawCircle(
-                color = Color(0xAA08080D),
-                radius = platterRadius + 2.dp.toPx(),
-                center = platterCenter
+            drawPath(
+                path = beamRight,
+                brush = Brush.verticalGradient(
+                    colors = listOf(Color.Transparent, YandexColors.Yellow.copy(alpha = 0.06f), Color.Transparent),
+                    startY = h * 0.12f,
+                    endY = h * 0.86f
+                )
             )
+
+            // 12 gently rising bokeh sound-sparks in mid/lower stage
+            val sparkSeeds = floatArrayOf(
+                0.10f, 0.22f, 0.35f, 0.48f, 0.61f, 0.74f,
+                0.86f, 0.17f, 0.42f, 0.68f, 0.91f, 0.55f
+            )
+            val normPhase = (phase / (2.0 * PI).toFloat())
+            sparkSeeds.forEachIndexed { idx, xFrac ->
+                val rawY = ((idx * 0.19f + 0.34f) - normPhase * (0.45f + (idx % 3) * 0.18f))
+                val wrapped = ((rawY % 0.72f) + 0.72f) % 0.72f
+                val y = h * (0.26f + wrapped)
+                val x = w * xFrac + sin((phase * 1.3f + idx * 1.7f).toDouble()).toFloat() * 14.dp.toPx()
+                val fade = sin((wrapped / 0.72f * PI)).toFloat().coerceIn(0f, 1f)
+                val r = (2.5f + (idx % 4) * 1.8f).dp.toPx()
+                val sCol = if (idx % 3 == 0) YandexColors.Yellow else primaryColor
+                drawCircle(
+                    color = sCol.copy(alpha = fade * 0.24f),
+                    radius = r * 2.1f,
+                    center = Offset(x, y)
+                )
+                drawCircle(
+                    color = Color.White.copy(alpha = fade * 0.30f),
+                    radius = r * 0.55f,
+                    center = Offset(x, y)
+                )
+            }
 
             // 3 layered undulating silk aurora wave ribbons
             val ribbonConfigs = listOf(
@@ -307,17 +361,37 @@ fun KaraokeLyricsOverlay(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                SleeveWithPeekingVinyl(
-                    imageUrl = coverUrl,
-                    directBitmap = directBitmap,
-                    fallbackTitle = artist,
-                    sleeveSize = 42.dp,
-                    vinylPeek = 13.dp,
-                    labelColor = YandexColors.Yellow,
-                    cornerRadius = 10.dp,
-                    spinning = isPlaying,
-                    spinDurationMs = 8000
-                )
+                // Expanding acoustic vocal ripple rings around cover (distinct from vinyl!)
+                Box(modifier = Modifier.size(54.dp), contentAlignment = Alignment.Center) {
+                    if (isPlaying && ripplePhase != null) {
+                        Canvas(modifier = Modifier.fillMaxSize()) {
+                            val p0 = ripplePhase.value
+                            val p1 = (p0 + 0.5f) % 1f
+                            val baseR = 19.dp.toPx()
+                            val maxExtra = 9.dp.toPx()
+                            listOf(p0, p1).forEach { p ->
+                                drawCircle(
+                                    color = YandexColors.Yellow.copy(alpha = (1f - p) * 0.55f),
+                                    radius = baseR + p * maxExtra,
+                                    style = Stroke(width = 1.5.dp.toPx())
+                                )
+                            }
+                        }
+                    }
+                    ArtworkImage(
+                        imageUrl = coverUrl,
+                        directBitmap = directBitmap,
+                        fallbackTitle = artist,
+                        cornerRadius = 11.dp,
+                        modifier = Modifier
+                            .size(42.dp)
+                            .border(
+                                width = 1.dp,
+                                color = if (isPlaying) YandexColors.Yellow.copy(alpha = 0.50f) else Color.White.copy(alpha = 0.18f),
+                                shape = RoundedCornerShape(11.dp)
+                            )
+                    )
+                }
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = title,
@@ -408,11 +482,32 @@ fun KaraokeLyricsOverlay(
                                 .padding(horizontal = 9.dp, vertical = 4.dp)
                         ) {
                             Text(
-                                text = if (hasSyncedLines) "Караоке" else "Текст",
+                                text = when {
+                                    hasSyncedLines -> "Караоке"
+                                    isLiveTrack && durMs > 15_000L -> "Автопрокрутка"
+                                    else -> "Текст"
+                                },
                                 color = if (hasSyncedLines) YandexColors.Yellow else Color.White.copy(alpha = 0.72f),
                                 fontSize = 10.sp,
                                 fontWeight = FontWeight.Bold
                             )
+                        }
+                        if (!hasSyncedLines) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(50))
+                                    .background(YandexColors.Yellow.copy(alpha = 0.14f))
+                                    .border(0.7.dp, YandexColors.Yellow.copy(alpha = 0.38f), RoundedCornerShape(50))
+                                    .clickable(onClick = onRetry)
+                                    .padding(horizontal = 9.dp, vertical = 4.dp)
+                            ) {
+                                Text(
+                                    text = "Найти караоке ↻",
+                                    color = YandexColors.Yellow,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
                         }
                         Box(
                             modifier = Modifier
@@ -510,6 +605,10 @@ fun KaraokeLyricsOverlay(
                         shownLyrics != null && shownLyrics.plainLines.isNotEmpty() -> {
                             PlainLyricsList(
                                 lines = shownLyrics.plainLines,
+                                currentPosMs = smoothPosMs,
+                                durationMs = durMs,
+                                isLiveTrack = isLiveTrack,
+                                isPlaying = isPlaying,
                                 quoteMode = quoteMode,
                                 selectedIndices = selectedQuoteIndices,
                                 onEnterQuoteMode = { idx ->
@@ -1152,12 +1251,43 @@ private fun WordSyncedLyricText(
 @Composable
 private fun PlainLyricsList(
     lines: List<String>,
+    currentPosMs: Long,
+    durationMs: Long,
+    isLiveTrack: Boolean,
+    isPlaying: Boolean,
     quoteMode: Boolean,
     selectedIndices: List<Int>,
     onEnterQuoteMode: (Int) -> Unit,
     onToggleQuoteIndex: (Int) -> Unit
 ) {
+    val listState = rememberLazyListState()
+    val isUserDragging by listState.interactionSource.collectIsDraggedAsState()
+    var lastUserScrollMs by remember { mutableLongStateOf(0L) }
+
+    LaunchedEffect(isUserDragging) {
+        if (isUserDragging) {
+            lastUserScrollMs = SystemClock.elapsedRealtime()
+        }
+    }
+
+    val approxActiveIdx = remember(lines.size, currentPosMs, durationMs, isLiveTrack) {
+        if (!isLiveTrack || durationMs <= 15_000L || lines.isEmpty()) -1
+        else {
+            val frac = (currentPosMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 0.99f)
+            (frac * lines.size).toInt().coerceIn(0, lines.lastIndex)
+        }
+    }
+
+    LaunchedEffect(approxActiveIdx, isPlaying, quoteMode) {
+        if (!isLiveTrack || !isPlaying || quoteMode || isUserDragging || approxActiveIdx < 0) return@LaunchedEffect
+        val sinceUser = SystemClock.elapsedRealtime() - lastUserScrollMs
+        if (sinceUser < 4_000L) return@LaunchedEffect
+        val target = (approxActiveIdx - 3).coerceAtLeast(0)
+        listState.animateScrollToItem(target)
+    }
+
     LazyColumn(
+        state = listState,
         contentPadding = PaddingValues(horizontal = 24.dp, vertical = 40.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
         modifier = Modifier
@@ -1181,16 +1311,19 @@ private fun PlainLyricsList(
                 Spacer(modifier = Modifier.height(10.dp))
             } else {
                 val isSelected = quoteMode && selectedIndices.contains(idx)
+                val isApproxFocus = !quoteMode && approxActiveIdx >= 0 && kotlin.math.abs(idx - approxActiveIdx) <= 1
                 Text(
                     text = line,
                     color = when {
                         isSelected -> Color.White
                         quoteMode -> Color.White.copy(alpha = 0.48f)
+                        isApproxFocus -> Color.White
+                        approxActiveIdx >= 0 -> Color.White.copy(alpha = 0.56f)
                         else -> Color.White.copy(alpha = 0.88f)
                     },
                     fontSize = 20.sp,
                     lineHeight = 27.sp,
-                    fontWeight = FontWeight.Bold,
+                    fontWeight = if (isApproxFocus || isSelected) FontWeight.ExtraBold else FontWeight.Bold,
                     modifier = Modifier
                         .fillMaxWidth()
                         .then(

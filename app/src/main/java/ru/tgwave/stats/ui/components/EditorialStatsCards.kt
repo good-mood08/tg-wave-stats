@@ -92,16 +92,46 @@ private fun DrawScope.drawFlowingWaveRibbons(color: Color, secondaryColor: Color
             style = Stroke(width = (1.6f - i * 0.35f).dp.toPx(), cap = StrokeCap.Round)
         )
     }
-    // Delicate vinyl micro-arcs anchored in upper-right corner
-    val cx = w * 0.94f
-    val cy = h * 0.08f
-    for (rIdx in 1..4) {
-        val r = (36f + rIdx * 24f).dp.toPx()
-        drawCircle(
-            color = Color.White.copy(alpha = 0.055f - rIdx * 0.008f),
-            radius = r,
-            center = Offset(cx, cy),
-            style = Stroke(width = 0.8.dp.toPx())
+    // Subtle studio frequency star/tick constellation in upper-right corner (no vinyl repetition)
+    val baseX = w * 0.80f
+    val baseY = h * 0.14f
+    for (idx in 0 until 6) {
+        val px = baseX + idx * 10.dp.toPx()
+        val py = baseY + (if (idx % 2 == 0) 0f else 5.dp.toPx())
+        val hLen = (4f + (idx % 3) * 4f).dp.toPx()
+        drawLine(
+            color = (if (idx % 2 == 0) color else secondaryColor).copy(alpha = 0.22f),
+            start = Offset(px, py - hLen / 2f),
+            end = Offset(px, py + hLen / 2f),
+            strokeWidth = 1.4.dp.toPx(),
+            cap = StrokeCap.Round
+        )
+    }
+}
+
+fun DrawScope.drawRadialEqualizerCrown(
+    center: Offset,
+    innerRadius: Float,
+    maxBarLength: Float,
+    spokeCount: Int,
+    rotationDeg: Float,
+    primaryColor: Color,
+    secondaryColor: Color
+) {
+    val rotRad = (rotationDeg * PI / 180.0).toFloat()
+    for (i in 0 until spokeCount) {
+        val angle = rotRad + (i.toFloat() / spokeCount.toFloat()) * (2.0 * PI).toFloat()
+        val wave = (0.35f + 0.65f * kotlin.math.abs(sin(i * 0.85f + rotRad * 2f))).coerceIn(0.25f, 1f)
+        val len = maxBarLength * wave
+        val start = Offset(center.x + cos(angle) * innerRadius, center.y + sin(angle) * innerRadius)
+        val end = Offset(center.x + cos(angle) * (innerRadius + len), center.y + sin(angle) * (innerRadius + len))
+        val col = if (i % 3 == 0) primaryColor else secondaryColor.copy(alpha = 0.72f)
+        drawLine(
+            color = col,
+            start = start,
+            end = end,
+            strokeWidth = 1.9.dp.toPx(),
+            cap = StrokeCap.Round
         )
     }
 }
@@ -655,24 +685,26 @@ private fun LeaderPosterTile(
             }
 
             if (isCircle) {
-                Box(contentAlignment = Alignment.Center, modifier = Modifier.size(82.dp)) {
+                val crownAngle = rememberVinylSpinState(spinning = true, durationMs = 14000)
+                Box(contentAlignment = Alignment.Center, modifier = Modifier.size(86.dp)) {
                     Canvas(modifier = Modifier.fillMaxSize()) {
-                        drawCircle(
-                            color = badgeColor.copy(alpha = 0.24f),
-                            radius = size.minDimension * 0.50f,
-                            style = Stroke(width = 1.dp.toPx())
-                        )
-                        drawCircle(
-                            color = badgeColor.copy(alpha = 0.48f),
-                            radius = size.minDimension * 0.43f,
-                            style = Stroke(width = 1.2.dp.toPx())
+                        drawRadialEqualizerCrown(
+                            center = center,
+                            innerRadius = size.minDimension * 0.39f,
+                            maxBarLength = 8.dp.toPx(),
+                            spokeCount = 28,
+                            rotationDeg = crownAngle.value,
+                            primaryColor = badgeColor,
+                            secondaryColor = accentColor
                         )
                     }
                     ArtworkImage(
                         imageUrl = imageUrl,
                         fallbackTitle = fallbackTitle,
                         isCircle = true,
-                        modifier = Modifier.size(66.dp)
+                        modifier = Modifier
+                            .size(62.dp)
+                            .border(1.2.dp, badgeColor.copy(alpha = 0.65f), CircleShape)
                     )
                 }
             } else {
@@ -759,6 +791,13 @@ fun RepeatAndDiscoveryRow(
                 .padding(13.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
+            val loopTransition = rememberInfiniteTransition(label = "repeatDiscovery")
+            val loopPhase = loopTransition.animateFloat(
+                initialValue = 0f,
+                targetValue = (2.0 * PI).toFloat(),
+                animationSpec = infiniteRepeatable(tween(2600, easing = LinearEasing), RepeatMode.Restart),
+                label = "loopPhase"
+            )
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -770,17 +809,35 @@ fun RepeatAndDiscoveryRow(
                     fontSize = 11.sp,
                     fontWeight = FontWeight.ExtraBold
                 )
-                Canvas(modifier = Modifier.width(26.dp).height(12.dp)) {
-                    val heights = floatArrayOf(0.45f, 0.90f, 0.60f, 1.0f, 0.72f, 0.40f, 0.80f)
-                    val bw = size.width / (heights.size * 1.7f)
-                    val gap = bw * 0.7f
-                    heights.forEachIndexed { idx, h ->
-                        val bh = size.height * h
-                        drawRoundRect(
-                            color = YandexColors.Yellow.copy(alpha = 0.45f + h * 0.50f),
-                            topLeft = Offset(idx * (bw + gap), size.height - bh),
-                            size = Size(bw, bh),
-                            cornerRadius = CornerRadius(bw / 2f, bw / 2f)
+                // Animated Tape-Loop Infinity (∞) Glowing Comet
+                Canvas(modifier = Modifier.width(34.dp).height(16.dp)) {
+                    val cx = size.width / 2f
+                    val cy = size.height / 2f
+                    val rx = size.width * 0.42f
+                    val ry = size.height * 0.38f
+                    val infPath = Path()
+                    val steps = 40
+                    for (i in 0..steps) {
+                        val t = (i.toFloat() / steps.toFloat()) * (2.0 * PI).toFloat()
+                        val x = cx + sin(t) * rx
+                        val y = cy + sin(t * 2f) * ry * 0.85f
+                        if (i == 0) infPath.moveTo(x, y) else infPath.lineTo(x, y)
+                    }
+                    drawPath(
+                        path = infPath,
+                        color = YandexColors.Yellow.copy(alpha = 0.25f),
+                        style = Stroke(width = 1.6.dp.toPx(), cap = StrokeCap.Round)
+                    )
+                    val p = loopPhase.value
+                    for (tail in 0..6) {
+                        val tt = p - tail * 0.14f
+                        val tx = cx + sin(tt) * rx
+                        val ty = cy + sin(tt * 2f) * ry * 0.85f
+                        val alpha = (1f - tail / 7f)
+                        drawCircle(
+                            color = YandexColors.Yellow.copy(alpha = alpha * 0.90f),
+                            radius = (2.6f - tail * 0.25f).coerceAtLeast(0.8f).dp.toPx(),
+                            center = Offset(tx, ty)
                         )
                     }
                 }
@@ -828,12 +885,38 @@ fun RepeatAndDiscoveryRow(
                 .padding(13.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Text(
-                text = "Открытия и серия",
-                color = YandexColors.WaveEmerald,
-                fontSize = 11.sp,
-                fontWeight = FontWeight.ExtraBold
-            )
+            val sonarAngle = rememberVinylSpinState(spinning = true, durationMs = 3600)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Открытия и серия",
+                    color = YandexColors.WaveEmerald,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.ExtraBold
+                )
+                // Animated Discovery Radar Sonar Scope
+                Canvas(modifier = Modifier.size(18.dp)) {
+                    val r = size.minDimension / 2f
+                    drawCircle(color = YandexColors.WaveEmerald.copy(alpha = 0.14f), radius = r)
+                    drawCircle(color = YandexColors.WaveEmerald.copy(alpha = 0.45f), radius = r, style = Stroke(width = 0.9.dp.toPx()))
+                    drawCircle(color = YandexColors.WaveEmerald.copy(alpha = 0.25f), radius = r * 0.55f, style = Stroke(width = 0.7.dp.toPx()))
+                    drawLine(YandexColors.WaveEmerald.copy(alpha = 0.22f), Offset(0f, center.y), Offset(size.width, center.y), 0.6.dp.toPx())
+                    drawLine(YandexColors.WaveEmerald.copy(alpha = 0.22f), Offset(center.x, 0f), Offset(center.x, size.height), 0.6.dp.toPx())
+                    val sweep = sonarAngle.value
+                    drawArc(
+                        color = YandexColors.WaveEmerald.copy(alpha = 0.55f),
+                        startAngle = sweep - 42f,
+                        sweepAngle = 42f,
+                        useCenter = true
+                    )
+                    // 2 glowing discovery blips
+                    drawCircle(Color.White.copy(alpha = 0.9f), radius = 1.3.dp.toPx(), center = Offset(center.x + r * 0.45f, center.y - r * 0.30f))
+                    drawCircle(YandexColors.Yellow, radius = 1.1.dp.toPx(), center = Offset(center.x - r * 0.35f, center.y + r * 0.42f))
+                }
+            }
             val avatars = remember(topArtists) {
                 topArtists.mapNotNull { it.imageUrl?.takeIf { u -> u.isNotBlank() } }.take(3)
             }
@@ -1145,19 +1228,17 @@ fun ArtistLeaderHeroCard(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
-                    Box(contentAlignment = Alignment.Center, modifier = Modifier.size(92.dp)) {
+                    val heroCrownSpin = rememberVinylSpinState(spinning = true, durationMs = 15000)
+                    Box(contentAlignment = Alignment.Center, modifier = Modifier.size(96.dp)) {
                         Canvas(modifier = Modifier.fillMaxSize()) {
-                            drawCircle(
-                                color = YandexColors.WavePink.copy(alpha = 0.25f),
-                                radius = size.minDimension * 0.50f,
-                                style = Stroke(width = 1.dp.toPx())
-                            )
-                            drawCircle(
-                                brush = Brush.sweepGradient(
-                                    listOf(YandexColors.Yellow, YandexColors.WavePink, YandexColors.Yellow)
-                                ),
-                                radius = size.minDimension * 0.44f,
-                                style = Stroke(width = 1.8.dp.toPx())
+                            drawRadialEqualizerCrown(
+                                center = center,
+                                innerRadius = size.minDimension * 0.39f,
+                                maxBarLength = 9.dp.toPx(),
+                                spokeCount = 32,
+                                rotationDeg = heroCrownSpin.value,
+                                primaryColor = YandexColors.Yellow,
+                                secondaryColor = YandexColors.WavePink
                             )
                         }
                         ArtworkImage(
@@ -1167,7 +1248,9 @@ fun ArtistLeaderHeroCard(
                             expandable = true,
                             expandTitle = first.artistName,
                             expandSubtitle = "Исполнитель",
-                            modifier = Modifier.size(74.dp)
+                            modifier = Modifier
+                                .size(70.dp)
+                                .border(1.4.dp, YandexColors.Yellow.copy(alpha = 0.7f), CircleShape)
                         )
                     }
                     Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -1425,78 +1508,130 @@ fun EraTimelineBridgeCard(
             )
             .clickable(onClick = onOpenYearsChart)
     ) {
-        Canvas(modifier = Modifier.matchParentSize()) {
-            val tickCount = 24
-            val step = size.width / (tickCount + 1)
-            for (i in 1..tickCount) {
-                val x = i * step
-                val tall = i % 5 == 0
-                val th = if (tall) 10.dp.toPx() else 5.dp.toPx()
-                drawLine(
-                    color = if (tall) YandexColors.Yellow.copy(alpha = 0.30f) else Color.White.copy(alpha = 0.10f),
-                    start = Offset(x, size.height - th),
-                    end = Offset(x, size.height),
-                    strokeWidth = if (tall) 1.3.dp.toPx() else 0.8.dp.toPx()
-                )
-            }
-        }
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 18.dp, vertical = 16.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(3.dp)
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 18.dp, end = 18.dp, top = 16.dp, bottom = 10.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    text = "Эпоха звучания",
-                    color = YandexColors.TextSecondary,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.SemiBold
-                )
-                Text(
-                    text = averageYear?.toString() ?: "—",
-                    color = YandexColors.TextPrimary,
-                    fontSize = 30.sp,
-                    fontWeight = FontWeight.Black,
-                    letterSpacing = (-1).sp,
-                    style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum")
-                )
-                if (dominantDecade != null) {
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(3.dp)
+                ) {
                     Text(
-                        text = "Пик: ${dominantDecade.label} · ${dominantDecade.sharePercent}%",
-                        color = YandexColors.Yellow,
+                        text = "Эпоха звучания · FM-шкала",
+                        color = YandexColors.TextSecondary,
                         fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold
+                        fontWeight = FontWeight.SemiBold
                     )
+                    Text(
+                        text = averageYear?.toString() ?: "—",
+                        color = YandexColors.TextPrimary,
+                        fontSize = 30.sp,
+                        fontWeight = FontWeight.Black,
+                        letterSpacing = (-1).sp,
+                        style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum")
+                    )
+                    if (dominantDecade != null) {
+                        Text(
+                            text = "Пик: ${dominantDecade.label} · ${dominantDecade.sharePercent}%",
+                            color = YandexColors.Yellow,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+
+                Column(
+                    horizontalAlignment = Alignment.End,
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (previewCovers.isNotEmpty()) {
+                        FannedAlbumCollage(
+                            covers = previewCovers,
+                            modifier = Modifier.height(60.dp).width(84.dp)
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .background(YandexColors.Yellow.copy(alpha = 0.16f))
+                            .border(0.7.dp, YandexColors.Yellow.copy(alpha = 0.42f), RoundedCornerShape(50))
+                            .padding(horizontal = 10.dp, vertical = 4.dp)
+                    ) {
+                        Text(
+                            text = "Лента времени ›",
+                            color = YandexColors.Yellow,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
                 }
             }
 
+            // Vintage FM Analog Radio Tuner Scale with glowing needle at averageYear
+            val tunerFrac = (((averageYear ?: 2016) - 1970f) / (2026f - 1970f)).coerceIn(0.08f, 0.92f)
             Column(
-                horizontalAlignment = Alignment.End,
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(Color(0xFF0C0B12))
+                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(3.dp)
             ) {
-                if (previewCovers.isNotEmpty()) {
-                    FannedAlbumCollage(
-                        covers = previewCovers,
-                        modifier = Modifier.height(60.dp).width(84.dp)
-                    )
-                }
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(50))
-                        .background(YandexColors.Yellow.copy(alpha = 0.16f))
-                        .border(0.7.dp, YandexColors.Yellow.copy(alpha = 0.42f), RoundedCornerShape(50))
-                        .padding(horizontal = 10.dp, vertical = 4.dp)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Text(
-                        text = "Лента времени ›",
+                    listOf("'70", "'85", "'00", "'15", "'26").forEach { lbl ->
+                        Text(
+                            text = lbl,
+                            color = YandexColors.TextMuted.copy(alpha = 0.72f),
+                            fontSize = 9.sp,
+                            fontWeight = FontWeight.Bold,
+                            style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum")
+                        )
+                    }
+                }
+                Canvas(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(14.dp)
+                ) {
+                    val tickCount = 38
+                    val step = size.width / tickCount
+                    for (i in 0..tickCount) {
+                        val x = i * step
+                        val major = i % 5 == 0
+                        val th = if (major) 9.dp.toPx() else 4.5.dp.toPx()
+                        drawLine(
+                            color = if (major) YandexColors.Yellow.copy(alpha = 0.50f) else Color.White.copy(alpha = 0.16f),
+                            start = Offset(x, size.height - th),
+                            end = Offset(x, size.height),
+                            strokeWidth = if (major) 1.3.dp.toPx() else 0.8.dp.toPx()
+                        )
+                    }
+                    // Glowing analog FM tuner needle
+                    val nx = size.width * tunerFrac
+                    drawLine(
+                        color = Color(0xFFFF5E3A).copy(alpha = 0.35f),
+                        start = Offset(nx, 0f),
+                        end = Offset(nx, size.height),
+                        strokeWidth = 6.dp.toPx(),
+                        cap = StrokeCap.Round
+                    )
+                    drawLine(
+                        color = Color(0xFFFF5E3A),
+                        start = Offset(nx, 0f),
+                        end = Offset(nx, size.height),
+                        strokeWidth = 2.dp.toPx(),
+                        cap = StrokeCap.Round
+                    )
+                    drawCircle(
                         color = YandexColors.Yellow,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold
+                        radius = 2.5.dp.toPx(),
+                        center = Offset(nx, 2.5.dp.toPx())
                     )
                 }
             }

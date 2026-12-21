@@ -382,39 +382,112 @@ fun WaveHomeScreen(
         }
 
         // Grouped borderless Recent Plays list (clickable -> TrackDetailScreen)
-        if (state.recentEvents.isNotEmpty()) {
+        if (state.recentEvents.isNotEmpty() || report.allDaysMap.isNotEmpty()) {
             item {
+                val weekMonday = remember(today) {
+                    today.with(java.time.temporal.TemporalAdjusters.previousOrSame(java.time.DayOfWeek.MONDAY))
+                }
+                val weekLabels = remember { listOf("Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс") }
                 Column(
                     modifier = Modifier.padding(horizontal = 16.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Text(
-                        text = "Недавнее в Telegram",
-                        style = MaterialTheme.typography.titleLarge,
-                        color = YandexColors.TextPrimary
+                    SectionHeaderRow(
+                        title = "Недавнее и по дням",
+                        actionText = "Сегодня →",
+                        onAction = { onOpenDate(today.toString()) }
                     )
-                    val recents = state.recentEvents.take(6)
-                    Column(
+                    // 7-day quick jump strip (Пн..Вс of current week)
+                    Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(20.dp))
-                            .background(YandexColors.Surface)
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(Color(0xFF13131A))
+                            .border(0.8.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(16.dp))
+                            .padding(horizontal = 6.dp, vertical = 7.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        recents.forEachIndexed { idx, event ->
-                            RecentEventRow(
-                                event = event,
-                                onClick = { onOpenTrack(event.artistsDisplay, event.title) },
-                                onOpenArtist = { onOpenArtist(event.primaryArtist) },
-                                onDeleteEvent = { onDeleteEvent(event.id) },
-                                onDeleteTrack = { onDeleteTrack(event.primaryArtist, event.title) },
-                                onDeleteArtist = { onDeleteArtist(event.primaryArtist) }
-                            )
-                            if (idx < recents.lastIndex) {
-                                HorizontalDivider(
-                                    modifier = Modifier.padding(start = 74.dp, end = 14.dp),
-                                    thickness = 0.5.dp,
-                                    color = YandexColors.Divider
+                        for (i in 0..6) {
+                            val d = weekMonday.plusDays(i.toLong())
+                            val isFuture = d.isAfter(today)
+                            val isToday = d == today
+                            val mins = report.allDaysMap[d]?.minutes ?: 0
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(11.dp))
+                                    .background(
+                                        when {
+                                            isToday -> YandexColors.Yellow
+                                            mins > 0 -> Color.White.copy(alpha = 0.07f)
+                                            else -> Color.Transparent
+                                        }
+                                    )
+                                    .clickable(enabled = !isFuture) { onOpenDate(d.toString()) }
+                                    .padding(vertical = 6.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                Text(
+                                    text = weekLabels[i],
+                                    color = when {
+                                        isToday -> YandexColors.OnYellow
+                                        isFuture -> YandexColors.TextMuted.copy(alpha = 0.35f)
+                                        else -> YandexColors.TextSecondary
+                                    },
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold
                                 )
+                                Text(
+                                    text = d.dayOfMonth.toString(),
+                                    color = when {
+                                        isToday -> YandexColors.OnYellow
+                                        isFuture -> YandexColors.TextMuted.copy(alpha = 0.35f)
+                                        else -> YandexColors.TextPrimary
+                                    },
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.ExtraBold
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .size(4.dp)
+                                        .clip(CircleShape)
+                                        .background(
+                                            when {
+                                                isToday && mins > 0 -> YandexColors.OnYellow
+                                                isToday -> YandexColors.OnYellow.copy(alpha = 0.35f)
+                                                mins > 0 -> YandexColors.Yellow
+                                                else -> Color.Transparent
+                                            }
+                                        )
+                                )
+                            }
+                        }
+                    }
+                    if (state.recentEvents.isNotEmpty()) {
+                        val recents = state.recentEvents.take(6)
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(20.dp))
+                                .background(YandexColors.Surface)
+                        ) {
+                            recents.forEachIndexed { idx, event ->
+                                RecentEventRow(
+                                    event = event,
+                                    onClick = { onOpenTrack(event.artistsDisplay, event.title) },
+                                    onOpenArtist = { onOpenArtist(event.primaryArtist) },
+                                    onDeleteEvent = { onDeleteEvent(event.id) },
+                                    onDeleteTrack = { onDeleteTrack(event.primaryArtist, event.title) },
+                                    onDeleteArtist = { onDeleteArtist(event.primaryArtist) }
+                                )
+                                if (idx < recents.lastIndex) {
+                                    HorizontalDivider(
+                                        modifier = Modifier.padding(start = 74.dp, end = 14.dp),
+                                        thickness = 0.5.dp,
+                                        color = YandexColors.Divider
+                                    )
+                                }
                             }
                         }
                     }

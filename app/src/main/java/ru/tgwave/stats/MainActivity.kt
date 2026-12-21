@@ -16,29 +16,38 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -62,10 +71,13 @@ import ru.tgwave.stats.share.LyricQuoteExporter
 import ru.tgwave.stats.share.ReportImageExporter
 import ru.tgwave.stats.ui.AppTab
 import ru.tgwave.stats.ui.ChartSection
+import ru.tgwave.stats.ui.DayExplorerMode
+import ru.tgwave.stats.ui.DayExplorerState
 import ru.tgwave.stats.ui.DetailScreenState
 import ru.tgwave.stats.ui.MainViewModel
 import ru.tgwave.stats.ui.audio.rememberAudioSyncPermissionState
 import ru.tgwave.stats.ui.audio.rememberLiveBeatFrame
+import ru.tgwave.stats.ui.components.AppIcons
 import ru.tgwave.stats.ui.components.ArtworkFullscreenOverlay
 import ru.tgwave.stats.ui.components.ArtworkImage
 import ru.tgwave.stats.ui.components.FullscreenArtworkRequest
@@ -188,14 +200,10 @@ class MainActivity : ComponentActivity() {
                     viewModel.refreshPermissions()
                 }
                 val activeTrackDetail = state.activeDetail as? DetailScreenState.Track
-                val isDetailOnLiveTrack = activeTrackDetail != null && liveNowPlaying != null &&
-                    liveNowPlaying!!.title.equals(activeTrackDetail.report.title, ignoreCase = true) &&
-                    (liveNowPlaying!!.artist.equals(activeTrackDetail.report.artistName, ignoreCase = true) ||
-                        liveNowPlaying!!.artist.contains(activeTrackDetail.report.primaryArtist, ignoreCase = true))
+                val isDetailOnLiveTrack = activeTrackDetail != null &&
+                    isMatchingLiveTrack(liveNowPlaying, activeTrackDetail.report.artistName, activeTrackDetail.report.title, activeTrackDetail.report.primaryArtist)
                 val isLyricsOnLiveTrack = state.lyricsUi.visible && liveNowPlaying != null &&
-                    liveNowPlaying!!.title.equals(state.lyricsUi.title, ignoreCase = true) &&
-                    (liveNowPlaying!!.artist.equals(state.lyricsUi.artist, ignoreCase = true) ||
-                        liveNowPlaying!!.artist.contains(state.lyricsUi.artist, ignoreCase = true))
+                    (state.lyricsUi.followLive || isMatchingLiveTrack(liveNowPlaying, state.lyricsUi.artist, state.lyricsUi.title))
                 val isMiniBarVisible = state.selectedTab != AppTab.SETTINGS &&
                     state.activeDetail == null &&
                     liveNowPlaying != null &&
@@ -219,10 +227,13 @@ class MainActivity : ComponentActivity() {
                 BackHandler(enabled = state.lyricsUi.visible) {
                     viewModel.closeLyrics()
                 }
-                BackHandler(enabled = !state.lyricsUi.visible && state.activeDetail != null) {
+                BackHandler(enabled = !state.lyricsUi.visible && state.dayExplorer != null) {
+                    viewModel.closeDateEvents()
+                }
+                BackHandler(enabled = !state.lyricsUi.visible && state.dayExplorer == null && state.activeDetail != null) {
                     viewModel.popDetail()
                 }
-                BackHandler(enabled = !state.lyricsUi.visible && state.activeDetail == null && state.selectedTab == AppTab.SETTINGS) {
+                BackHandler(enabled = !state.lyricsUi.visible && state.dayExplorer == null && state.activeDetail == null && state.selectedTab == AppTab.SETTINGS) {
                     viewModel.selectTab(AppTab.WAVE)
                 }
 
@@ -325,7 +336,8 @@ class MainActivity : ComponentActivity() {
                                     onOpenTrack = viewModel::openTrack,
                                     onOpenArtistsChart = { viewModel.openCharts(ChartSection.ARTISTS) },
                                     onOpenYearsChart = { viewModel.openCharts(ChartSection.YEARS) },
-                                    onOpenWrapped = viewModel::openWrappedStories
+                                    onOpenWrapped = viewModel::openWrappedStories,
+                                    onOpenWeekday = viewModel::openWeekdayEvents
                                 )
                                 AppTab.SETTINGS -> SettingsScreen(
                                     state = state,
@@ -414,14 +426,18 @@ class MainActivity : ComponentActivity() {
                         null -> Unit
                     }
 
-                    state.selectedCalendarDate?.let { pickedDate ->
-                        DayEventsDialog(
-                            date = pickedDate,
-                            events = state.selectedDateEvents,
+                    state.dayExplorer?.let { explorer ->
+                        DayHistoryExplorerOverlay(
+                            explorer = explorer,
+                            onSelectMode = viewModel::setDayExplorerMode,
+                            onSelectDate = viewModel::selectExplorerDate,
+                            onSelectWeekday = viewModel::openWeekdayEvents,
+                            onOpenToday = viewModel::openTodayEvents,
                             onOpenTrack = { artist, title ->
                                 viewModel.closeDateEvents()
                                 viewModel.openTrack(artist, title)
                             },
+                            onDeleteEvent = viewModel::deleteEvent,
                             onDismiss = viewModel::closeDateEvents
                         )
                     }
@@ -445,9 +461,7 @@ class MainActivity : ComponentActivity() {
                         val lyr = state.lyricsUi
                         val quoteScope = rememberCoroutineScope()
                         val liveForLyrics = liveNowPlaying?.takeIf {
-                            it.title.equals(lyr.title, ignoreCase = true) &&
-                                (it.artist.equals(lyr.artist, ignoreCase = true) ||
-                                    it.artist.contains(lyr.artist, ignoreCase = true))
+                            lyr.followLive || isMatchingLiveTrack(it, lyr.artist, lyr.title)
                         }
                         val lyrCover = liveForLyrics?.coverUrl ?: lyr.coverUrl ?: hdMiniCover
                         val lyrBmp = if ((liveForLyrics?.coverUrl ?: lyr.coverUrl).isNullOrBlank()) liveForLyrics?.coverBitmap else null
@@ -558,50 +572,489 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+private fun isMatchingLiveTrack(
+    live: ru.tgwave.stats.domain.LiveNowPlaying?,
+    artist: String,
+    title: String,
+    primaryArtist: String = artist
+): Boolean {
+    if (live == null) return false
+    fun norm(s: String) = s.trim().lowercase(Locale.ROOT).replace('ё', 'е')
+    val lTitle = norm(live.title)
+    val tTitle = norm(title)
+    val titleOk = lTitle == tTitle ||
+        (lTitle.substringBefore(" (").trim() == tTitle.substringBefore(" (").trim() && tTitle.length >= 2)
+    if (!titleOk) return false
+    val lArt = norm(live.artist)
+    val tArt = norm(artist)
+    val tPrim = norm(primaryArtist)
+    return lArt == tArt || lArt == tPrim ||
+        (tPrim.length >= 2 && lArt.contains(tPrim)) ||
+        (tArt.length >= 2 && lArt.contains(tArt)) ||
+        (lArt.length >= 2 && tArt.contains(lArt))
+}
+
 @androidx.compose.runtime.Composable
-private fun DayEventsDialog(
-    date: LocalDate,
-    events: List<ListeningEvent>,
+private fun DayHistoryExplorerOverlay(
+    explorer: DayExplorerState,
+    onSelectMode: (DayExplorerMode) -> Unit,
+    onSelectDate: (LocalDate) -> Unit,
+    onSelectWeekday: (Int) -> Unit,
+    onOpenToday: () -> Unit,
     onOpenTrack: (String, String) -> Unit,
+    onDeleteEvent: (Long) -> Unit,
     onDismiss: () -> Unit
 ) {
-    val dateTitle = date.format(DateTimeFormatter.ofPattern("d MMMM yyyy", Locale("ru")))
-    val totalMins = (events.sumOf { it.listenedMs.coerceAtLeast(0L) } / 60_000.0).roundToInt()
+    val today = remember { LocalDate.now() }
+    val ruLocale = remember { Locale("ru") }
+    val weekdayShort = remember { listOf("Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс") }
+    val weekdayFull = remember { listOf("Понедельник", "Вторник", "Среда", "Четверг", "Пятница", "Суббота", "Воскресенье") }
+    val weekdayPlural = remember { listOf("понедельники", "вторники", "среды", "четверги", "пятницы", "субботы", "воскресенья") }
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = YandexColors.SurfaceElevated,
-        title = {
-            Column {
-                Text(dateTitle, color = YandexColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 18.sp)
-                Text(
-                    "$totalMins мин · ${events.size} прослушиваний",
-                    color = YandexColors.Yellow,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.SemiBold
-                )
+    val activeEvents = if (explorer.mode == DayExplorerMode.BY_DATE) explorer.dateEvents else explorer.weekdayEvents
+    val totalMins = remember(activeEvents) {
+        (activeEvents.sumOf { it.listenedMs.coerceAtLeast(0L) } / 60_000.0).roundToInt()
+    }
+    val uniqueArtists = remember(activeEvents) {
+        activeEvents.map { it.primaryArtist.lowercase(Locale.ROOT) }.distinct().size
+    }
+    val topTracksForWeekday = remember(explorer.weekdayEvents, explorer.mode) {
+        if (explorer.mode != DayExplorerMode.BY_WEEKDAY) emptyList()
+        else explorer.weekdayEvents
+            .groupBy { "${it.primaryArtist.lowercase(Locale.ROOT)}::${it.title.lowercase(Locale.ROOT)}" }
+            .values
+            .sortedByDescending { list -> list.sumOf { it.listenedMs } }
+            .take(5)
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color(0xF50A0A0E))
+            .statusBarsPadding()
+            .navigationBarsPadding()
+    ) {
+        Column(modifier = Modifier.fillMaxSize()) {
+            // Top bar
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "История по дням",
+                        color = Color.White,
+                        fontSize = 21.sp,
+                        fontWeight = FontWeight.Black
+                    )
+                    Text(
+                        text = if (explorer.mode == DayExplorerMode.BY_DATE) {
+                            when (explorer.selectedDate) {
+                                today -> "Сегодня · ${today.format(DateTimeFormatter.ofPattern("d MMMM", ruLocale))}"
+                                today.minusDays(1) -> "Вчера · ${explorer.selectedDate.format(DateTimeFormatter.ofPattern("d MMMM", ruLocale))}"
+                                else -> explorer.selectedDate.format(DateTimeFormatter.ofPattern("d MMMM yyyy", ruLocale))
+                            }
+                        } else {
+                            "Все ${weekdayPlural.getOrElse(explorer.selectedWeekdayMon0To6) { "" }}"
+                        },
+                        color = YandexColors.Yellow,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (explorer.mode != DayExplorerMode.BY_DATE || explorer.selectedDate != today) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50))
+                                .background(YandexColors.YellowSoft)
+                                .clickable(onClick = onOpenToday)
+                                .padding(horizontal = 11.dp, vertical = 6.dp)
+                        ) {
+                            Text(
+                                text = "Сегодня",
+                                color = YandexColors.Yellow,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                    Box(
+                        modifier = Modifier
+                            .size(36.dp)
+                            .clip(CircleShape)
+                            .background(Color.White.copy(alpha = 0.12f))
+                            .clickable(onClick = onDismiss),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = AppIcons.Close,
+                            contentDescription = "Закрыть",
+                            tint = Color.White,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                }
             }
-        },
-        text = {
-            if (events.isEmpty()) {
-                Text("За этот день нет записей", color = YandexColors.TextSecondary)
-            } else {
-                LazyColumn(
+
+            // Mode toggle: По датам | Дни недели
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp)
+                    .clip(RoundedCornerShape(50))
+                    .background(Color(0xFF171720))
+                    .padding(3.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                listOf(DayExplorerMode.BY_DATE to "По датам", DayExplorerMode.BY_WEEKDAY to "Дни недели").forEach { (m, label) ->
+                    val selected = explorer.mode == m
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(50))
+                            .background(if (selected) Color.White else Color.Transparent)
+                            .clickable { onSelectMode(m) }
+                            .padding(vertical = 8.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = label,
+                            color = if (selected) Color.Black else YandexColors.TextSecondary,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            if (explorer.mode == DayExplorerMode.BY_DATE) {
+                // Week stepper + interactive 7-day strip (Пн..Вс)
+                val weekMon = explorer.weekDayMinutes.firstOrNull()?.first ?: explorer.selectedDate
+                val weekSun = weekMon.plusDays(6)
+                val canGoNextWeek = weekMon.plusWeeks(1) <= today
+                Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(max = 360.dp),
-                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                        .padding(horizontal = 16.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    items(events, key = { "${it.id}_${it.playedAtEpochMs}" }) { event ->
-                        val timeText = Instant.ofEpochMilli(event.playedAtEpochMs)
-                            .atZone(ZoneId.systemDefault())
-                            .format(DateTimeFormatter.ofPattern("HH:mm"))
+                    Box(
+                        modifier = Modifier
+                            .size(32.dp)
+                            .clip(CircleShape)
+                            .background(Color(0xFF1A1A24))
+                            .clickable { onSelectDate(explorer.selectedDate.minusDays(7)) },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text("‹", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                    }
+                    Text(
+                        text = "${weekMon.format(DateTimeFormatter.ofPattern("d MMM", ruLocale))} — ${weekSun.format(DateTimeFormatter.ofPattern("d MMM", ruLocale))}",
+                        color = Color.White,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Box(
+                        modifier = Modifier
+                            .size(32.dp)
+                            .clip(CircleShape)
+                            .background(if (canGoNextWeek) Color(0xFF1A1A24) else Color.Transparent)
+                            .clickable(enabled = canGoNextWeek) {
+                                val next = explorer.selectedDate.plusDays(7)
+                                onSelectDate(if (next.isAfter(today)) today else next)
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            "›",
+                            color = if (canGoNextWeek) Color.White else YandexColors.TextMuted.copy(alpha = 0.3f),
+                            fontSize = 18.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(8.dp))
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    explorer.weekDayMinutes.forEachIndexed { idx, (d, mins) ->
+                        val isSel = d == explorer.selectedDate
+                        val isFuture = d.isAfter(today)
+                        val isToday = d == today
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(13.dp))
+                                .background(
+                                    when {
+                                        isSel -> YandexColors.Yellow
+                                        mins > 0 -> Color(0xFF1A1A24)
+                                        else -> Color(0xFF121218)
+                                    }
+                                )
+                                .border(
+                                    width = if (isToday && !isSel) 1.dp else 0.dp,
+                                    color = if (isToday && !isSel) YandexColors.Yellow.copy(alpha = 0.6f) else Color.Transparent,
+                                    shape = RoundedCornerShape(13.dp)
+                                )
+                                .clickable(enabled = !isFuture) { onSelectDate(d) }
+                                .padding(vertical = 8.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Text(
+                                text = weekdayShort[idx],
+                                color = when {
+                                    isSel -> YandexColors.OnYellow
+                                    isFuture -> YandexColors.TextMuted.copy(alpha = 0.32f)
+                                    else -> YandexColors.TextSecondary
+                                },
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = d.dayOfMonth.toString(),
+                                color = when {
+                                    isSel -> YandexColors.OnYellow
+                                    isFuture -> YandexColors.TextMuted.copy(alpha = 0.32f)
+                                    else -> Color.White
+                                },
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Black
+                            )
+                            Text(
+                                text = if (mins > 0) "${mins}м" else "·",
+                                color = when {
+                                    isSel -> YandexColors.OnYellow.copy(alpha = 0.85f)
+                                    mins > 0 -> YandexColors.Yellow
+                                    else -> YandexColors.TextMuted.copy(alpha = 0.35f)
+                                },
+                                fontSize = 9.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                }
+            } else {
+                // Weekday selector chips (Пн..Вс)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    weekdayShort.forEachIndexed { idx, lbl ->
+                        val isSel = idx == explorer.selectedWeekdayMon0To6
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(11.dp))
+                                .background(if (isSel) YandexColors.Yellow else Color(0xFF171720))
+                                .clickable { onSelectWeekday(idx) }
+                                .padding(vertical = 9.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = lbl,
+                                color = if (isSel) YandexColors.OnYellow else YandexColors.TextSecondary,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.ExtraBold
+                            )
+                        }
+                    }
+                }
+
+                if (explorer.matchingWeekdayDates.isNotEmpty()) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                            .padding(horizontal = 16.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        explorer.matchingWeekdayDates.take(12).forEach { (d, mins) ->
+                            val lbl = if (d == today) {
+                                "Сегодня · ${mins}м"
+                            } else {
+                                "${d.format(DateTimeFormatter.ofPattern("d MMM", ruLocale))} · ${mins}м"
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(50))
+                                    .background(if (d == today) YandexColors.YellowSoft else Color(0xFF1A1A24))
+                                    .border(0.7.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(50))
+                                    .clickable { onSelectDate(d) }
+                                    .padding(horizontal = 11.dp, vertical = 6.dp)
+                            ) {
+                                Text(
+                                    text = lbl,
+                                    color = if (d == today) YandexColors.Yellow else Color.White,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            // Summary strip
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(Color(0xFF16161F))
+                    .border(0.8.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(14.dp))
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "$totalMins мин · ${activeEvents.size} включ. · $uniqueArtists арт.",
+                    color = Color.White,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold,
+                    style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum")
+                )
+                if (explorer.mode == DayExplorerMode.BY_DATE) {
+                    Text(
+                        text = "Все ${weekdayPlural.getOrElse(explorer.selectedDate.dayOfWeek.value - 1) { "" }} ›",
+                        color = YandexColors.Yellow,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.clickable {
+                            onSelectWeekday(explorer.selectedDate.dayOfWeek.value - 1)
+                        }
+                    )
+                } else if (explorer.weekdayShowsAllTimeFallback) {
+                    Text(
+                        text = "За всё время",
+                        color = YandexColors.WaveCyan,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(8.dp))
+
+            LazyColumn(
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                if (topTracksForWeekday.isNotEmpty()) {
+                    item {
+                        Text(
+                            text = "ТОП ТРЕКОВ · ${weekdayFull.getOrElse(explorer.selectedWeekdayMon0To6) { "" }.uppercase()}",
+                            color = YandexColors.Yellow,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            modifier = Modifier.padding(top = 4.dp, bottom = 6.dp)
+                        )
+                    }
+                    itemsIndexed(topTracksForWeekday) { idx, group ->
+                        val sample = group.first()
+                        val mins = (group.sumOf { it.listenedMs } / 60_000.0).roundToInt()
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(12.dp))
+                                .background(Color(0xFF16161F))
+                                .clickable { onOpenTrack(sample.artistsDisplay, sample.title) }
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Text(
+                                text = "#${idx + 1}",
+                                color = if (idx == 0) YandexColors.Yellow else YandexColors.TextMuted,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Black,
+                                modifier = Modifier.width(24.dp)
+                            )
+                            ArtworkImage(
+                                imageUrl = sample.coverUrl ?: sample.artistImageUrl,
+                                fallbackTitle = sample.primaryArtist,
+                                cornerRadius = 7.dp,
+                                modifier = Modifier.size(36.dp)
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(sample.title, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(sample.artistsDisplay, color = YandexColors.TextSecondary, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                            Text(
+                                text = "${group.size}× · ${mins}м",
+                                color = YandexColors.Yellow,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                    item {
+                        Text(
+                            text = "ВСЕ ПРОСЛУШИВАНИЯ",
+                            color = YandexColors.TextMuted,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            modifier = Modifier.padding(top = 12.dp, bottom = 4.dp)
+                        )
+                    }
+                }
+
+                if (activeEvents.isEmpty()) {
+                    item {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 48.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = if (explorer.mode == DayExplorerMode.BY_DATE && explorer.selectedDate == today) {
+                                    "Сегодня пока нет прослушиваний — включи трек в Telegram"
+                                } else {
+                                    "За этот день записей нет"
+                                },
+                                color = YandexColors.TextSecondary,
+                                fontSize = 13.sp
+                            )
+                        }
+                    }
+                } else {
+                    items(activeEvents, key = { "${it.id}_${it.playedAtEpochMs}" }) { event ->
+                        val zdt = Instant.ofEpochMilli(event.playedAtEpochMs).atZone(ZoneId.systemDefault())
+                        val timeLabel = if (explorer.mode == DayExplorerMode.BY_DATE) {
+                            zdt.format(DateTimeFormatter.ofPattern("HH:mm"))
+                        } else {
+                            zdt.format(DateTimeFormatter.ofPattern("d MMM HH:mm", ruLocale))
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(13.dp))
+                                .background(Color(0xFF13131A))
                                 .clickable { onOpenTrack(event.artistsDisplay, event.title) }
-                                .padding(horizontal = 6.dp, vertical = 8.dp),
+                                .padding(horizontal = 10.dp, vertical = 9.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             ArtworkImage(
@@ -632,21 +1085,26 @@ private fun DayEventsDialog(
                                 )
                             }
                             Text(
-                                text = "$timeText ›",
+                                text = timeLabel,
                                 color = YandexColors.TextMuted,
-                                fontSize = 12.sp,
+                                fontSize = 11.sp,
                                 fontWeight = FontWeight.SemiBold
                             )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Box(
+                                modifier = Modifier
+                                    .size(26.dp)
+                                    .clip(CircleShape)
+                                    .background(Color.White.copy(alpha = 0.06f))
+                                    .clickable { onDeleteEvent(event.id) },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text("×", color = YandexColors.TextMuted, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                            }
                         }
-                        HorizontalDivider(thickness = 0.4.dp, color = Color.White.copy(alpha = 0.06f))
                     }
                 }
             }
-        },
-        confirmButton = {
-            TextButton(onClick = onDismiss) {
-                Text("Закрыть", color = YandexColors.Yellow, fontWeight = FontWeight.Bold)
-            }
         }
-    )
+    }
 }

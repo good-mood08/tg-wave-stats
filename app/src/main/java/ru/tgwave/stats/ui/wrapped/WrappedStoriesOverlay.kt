@@ -64,8 +64,13 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import kotlin.math.abs
+import kotlin.math.roundToInt
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
@@ -346,40 +351,155 @@ private fun WrappedFluidBackground(
         Canvas(modifier = Modifier.fillMaxSize()) {
             val w = size.width
             val h = size.height
-            drawRect(Color(0xB808080C))
-
-            val c1 = Offset(w * (0.25f + 0.12f * cos(drift)), h * (0.20f + 0.08f * sin(drift)))
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colors = listOf(palette.first.copy(alpha = 0.34f), Color.Transparent),
-                    center = c1,
-                    radius = w * 0.85f
-                ),
-                radius = w * 0.85f,
-                center = c1
+            drawRect(
+                brush = Brush.linearGradient(
+                    colors = listOf(Color(0xD407070C), Color(0xBD0D0B16), Color(0xDC06060A)),
+                    start = Offset.Zero,
+                    end = Offset(w, h)
+                )
             )
 
-            val c2 = Offset(w * (0.82f + 0.10f * sin(drift * 0.8f)), h * (0.48f + 0.10f * cos(drift)))
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colors = listOf(palette.second.copy(alpha = 0.28f), Color.Transparent),
-                    center = c2,
-                    radius = w * 0.80f
-                ),
-                radius = w * 0.80f,
-                center = c2
+            // Diagonal ambient wash tailored per slide palette (no plain drawCircle blobs!)
+            drawRect(
+                brush = Brush.linearGradient(
+                    colorStops = arrayOf(
+                        0.0f to palette.first.copy(alpha = 0.24f),
+                        0.48f to palette.second.copy(alpha = 0.14f),
+                        1.0f to palette.third.copy(alpha = 0.22f)
+                    ),
+                    start = Offset(w * (0.15f + 0.10f * cos(drift)), 0f),
+                    end = Offset(w * (0.85f - 0.10f * sin(drift)), h)
+                )
             )
 
-            val c3 = Offset(w * (0.35f + 0.14f * cos(drift * 1.2f)), h * (0.85f + 0.06f * sin(drift)))
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colors = listOf(palette.third.copy(alpha = 0.26f), Color.Transparent),
-                    center = c3,
-                    radius = w * 0.78f
-                ),
-                radius = w * 0.78f,
-                center = c3
+            // 3 undulating silk aurora wave ribbons
+            val ribbons = listOf(
+                Triple(0.24f, 44f, palette.first.copy(alpha = 0.22f)),
+                Triple(0.54f, 52f, palette.second.copy(alpha = 0.18f)),
+                Triple(0.80f, 38f, palette.third.copy(alpha = 0.18f))
             )
+            ribbons.forEachIndexed { idx, (yFrac, ampDp, rCol) ->
+                val yMid = h * yFrac
+                val amp = ampDp.dp.toPx()
+                val sh = drift + idx * 1.9f
+                val s1 = sin(sh) * amp
+                val s2 = cos(sh * 0.9f) * amp
+                val path = Path().apply {
+                    moveTo(-w * 0.06f, yMid + s1 * 0.6f)
+                    cubicTo(w * 0.30f, yMid - s2, w * 0.68f, yMid + s1, w * 1.06f, yMid - s2 * 0.5f)
+                }
+                drawPath(
+                    path = path,
+                    brush = Brush.horizontalGradient(listOf(Color.Transparent, rCol, Color.Transparent)),
+                    style = Stroke(width = (3.0f - idx * 0.6f).dp.toPx(), cap = StrokeCap.Round)
+                )
+                val glowPath = Path().apply {
+                    addPath(path)
+                    lineTo(w * 1.06f, minOf(h, yMid + h * 0.28f))
+                    lineTo(-w * 0.06f, minOf(h, yMid + h * 0.28f))
+                    close()
+                }
+                drawPath(
+                    path = glowPath,
+                    brush = Brush.verticalGradient(
+                        listOf(rCol.copy(alpha = 0.16f), Color.Transparent),
+                        startY = yMid - amp,
+                        endY = minOf(h, yMid + h * 0.28f)
+                    )
+                )
+            }
+
+            // Slide-specific geometric stage framing motif
+            when (slide) {
+                0 -> { // Sound-horizon arcs from bottom-left
+                    val origin = Offset(0f, h * 0.92f)
+                    for (rIdx in 1..4) {
+                        drawCircle(
+                            color = palette.first.copy(alpha = 0.09f - rIdx * 0.015f),
+                            radius = (110f + rIdx * 72f + 12f * sin(drift + rIdx)).dp.toPx(),
+                            center = origin,
+                            style = Stroke(width = 1.dp.toPx())
+                        )
+                    }
+                }
+                1 -> { // Concert stage spotlight beams from top corners
+                    val sway = sin(drift) * w * 0.06f
+                    val beam = Path().apply {
+                        moveTo(w * 0.18f, 0f); lineTo(w * 0.42f, 0f)
+                        lineTo(w * 0.72f + sway, h * 0.85f); lineTo(w * 0.12f + sway, h * 0.85f); close()
+                    }
+                    drawPath(beam, Brush.verticalGradient(listOf(palette.first.copy(alpha = 0.10f), Color.Transparent)))
+                }
+                2 -> { // Stroboscopic turntable pitch dots on right edge
+                    for (d in 0 until 18) {
+                        val yy = h * (0.14f + d * 0.042f)
+                        val pulse = 0.25f + 0.75f * abs(sin(drift * 2f + d * 0.45f))
+                        drawCircle(
+                            color = palette.first.copy(alpha = 0.20f * pulse),
+                            radius = (1.6f + pulse * 1.4f).dp.toPx(),
+                            center = Offset(w - 14.dp.toPx(), yy)
+                        )
+                    }
+                }
+                3 -> { // Equalizer dB gridlines
+                    for (g in 1..6) {
+                        val yy = h * (g / 7f)
+                        drawLine(
+                            color = Color.White.copy(alpha = 0.045f),
+                            start = Offset(0f, yy),
+                            end = Offset(w, yy),
+                            strokeWidth = 0.8.dp.toPx(),
+                            pathEffect = PathEffect.dashPathEffect(floatArrayOf(6f, 10f), drift * 8f)
+                        )
+                    }
+                }
+                4 -> { // Rotating prism ring upper-right
+                    val pc = Offset(w * 0.88f, h * 0.16f)
+                    drawCircle(color = palette.first.copy(alpha = 0.14f), radius = 84.dp.toPx(), center = pc, style = Stroke(width = 1.2.dp.toPx(), pathEffect = PathEffect.dashPathEffect(floatArrayOf(12f, 10f), drift * 22f)))
+                    drawCircle(color = palette.second.copy(alpha = 0.12f), radius = 56.dp.toPx(), center = pc, style = Stroke(width = 1.dp.toPx()))
+                }
+                5 -> { // Celestial orbit arcs
+                    drawArc(
+                        color = palette.first.copy(alpha = 0.12f),
+                        startAngle = 190f, sweepAngle = 160f, useCenter = false,
+                        topLeft = Offset(-w * 0.2f, h * 0.12f),
+                        size = Size(w * 1.4f, h * 0.45f),
+                        style = Stroke(width = 1.dp.toPx(), pathEffect = PathEffect.dashPathEffect(floatArrayOf(8f, 12f), 0f))
+                    )
+                }
+                6 -> { // Diagonal holographic guilloche lines
+                    for (l in -2..8) {
+                        val sx = l * w * 0.22f + sin(drift) * 14f
+                        drawLine(
+                            color = palette.first.copy(alpha = 0.055f),
+                            start = Offset(sx, 0f),
+                            end = Offset(sx - w * 0.35f, h),
+                            strokeWidth = 1.dp.toPx()
+                        )
+                    }
+                }
+                else -> { // Collector corner ticks
+                    val m = 18.dp.toPx(); val len = 20.dp.toPx(); val tc = palette.first.copy(alpha = 0.28f)
+                    drawLine(tc, Offset(m, m), Offset(m + len, m), 1.4.dp.toPx())
+                    drawLine(tc, Offset(m, m), Offset(m, m + len), 1.4.dp.toPx())
+                    drawLine(tc, Offset(w - m, h - m), Offset(w - m - len, h - m), 1.4.dp.toPx())
+                    drawLine(tc, Offset(w - m, h - m), Offset(w - m, h - m - len), 1.4.dp.toPx())
+                }
+            }
+
+            // 14 drifting glowing sound-spark bokeh particles
+            val normDrift = drift / (2.0 * PI).toFloat()
+            for (p in 0 until 14) {
+                val xBase = ((p * 0.31f + 0.08f) % 0.92f) + 0.04f
+                val yWrap = (((p * 0.17f + 0.1f) - normDrift * (0.4f + (p % 3) * 0.22f)) % 1f + 1f) % 1f
+                val px = w * xBase + sin(drift + p * 1.4f) * 12.dp.toPx()
+                val py = h * yWrap
+                val fade = sin(yWrap * PI).toFloat().coerceIn(0f, 1f)
+                val col = when (p % 3) { 0 -> palette.first; 1 -> palette.second; else -> palette.third }
+                val pr = (1.8f + (p % 4) * 1.1f).dp.toPx()
+                drawCircle(color = col.copy(alpha = fade * 0.26f), radius = pr * 2.2f, center = Offset(px, py))
+                drawCircle(color = Color.White.copy(alpha = fade * 0.42f), radius = pr * 0.5f, center = Offset(px, py))
+            }
         }
 
         // Oversized diagonal editorial watermark kept safely inside viewport bounds
@@ -433,7 +553,13 @@ private fun SlideUnpackIntro(report: PeriodReport) {
         }
 
         StaggeredReveal(delayMs = 140) {
-            Column {
+            val wavePhase = rememberInfiniteTransition(label = "introWave").animateFloat(
+                initialValue = 0f,
+                targetValue = (2.0 * PI).toFloat(),
+                animationSpec = infiniteRepeatable(tween(3200, easing = LinearEasing), RepeatMode.Restart),
+                label = "introWavePhase"
+            )
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 AnimatedCounterText(
                     targetValue = report.totalMinutes,
                     suffix = "",
@@ -447,6 +573,34 @@ private fun SlideUnpackIntro(report: PeriodReport) {
                     lineHeight = 30.sp,
                     fontWeight = FontWeight.ExtraBold
                 )
+                // Live 32-bar mirrored master audio waveform timeline strip
+                Canvas(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(26.dp)
+                ) {
+                    val count = 32
+                    val gap = 3.dp.toPx()
+                    val bw = ((size.width - gap * (count - 1)) / count).coerceAtLeast(2f)
+                    val cy = size.height / 2f
+                    val p = wavePhase.value
+                    for (i in 0 until count) {
+                        val env = sin((i.toFloat() / (count - 1)) * PI).toFloat()
+                        val amp = (0.28f + 0.72f * abs(sin(p + i * 0.52f))) * env
+                        val bh = maxOf(3.dp.toPx(), size.height * amp)
+                        val col = when {
+                            i < count / 3 -> YandexColors.Yellow
+                            i < (count * 2) / 3 -> YandexColors.WavePink
+                            else -> YandexColors.WaveCyan
+                        }
+                        drawRoundRect(
+                            color = col.copy(alpha = 0.45f + amp * 0.50f),
+                            topLeft = Offset(i * (bw + gap), cy - bh / 2f),
+                            size = Size(bw, bh),
+                            cornerRadius = CornerRadius(bw / 2f, bw / 2f)
+                        )
+                    }
+                }
             }
         }
 
@@ -519,24 +673,39 @@ private fun SlideFavoriteArtist(report: PeriodReport) {
         if (top != null) {
             StaggeredReveal(delayMs = 80) {
                 Box(
-                    modifier = Modifier.size(188.dp),
+                    modifier = Modifier.size(204.dp),
                     contentAlignment = Alignment.Center
                 ) {
-                    Canvas(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .graphicsLayer { rotationZ = ringAngle }
-                    ) {
+                    Canvas(modifier = Modifier.fillMaxSize()) {
+                        val rotRad = (ringAngle * PI / 180.0).toFloat()
+                        val innerR = size.minDimension * 0.39f
+                        val maxBar = 14.dp.toPx()
+                        // 36-spoke radial equalizer crown
+                        for (i in 0 until 36) {
+                            val ang = rotRad + (i / 36f) * (2.0 * PI).toFloat()
+                            val amp = 0.35f + 0.65f * abs(sin(i * 0.72f + rotRad * 2f))
+                            val len = maxBar * amp
+                            val col = when (i % 3) {
+                                0 -> YandexColors.Yellow
+                                1 -> YandexColors.WavePink
+                                else -> YandexColors.WaveViolet
+                            }
+                            drawLine(
+                                color = col.copy(alpha = 0.65f + amp * 0.30f),
+                                start = Offset(center.x + cos(ang) * innerR, center.y + sin(ang) * innerR),
+                                end = Offset(center.x + cos(ang) * (innerR + len), center.y + sin(ang) * (innerR + len)),
+                                strokeWidth = 2.4.dp.toPx(),
+                                cap = StrokeCap.Round
+                            )
+                        }
+                        // Counter-rotating dashed orbit ring
                         drawCircle(
-                            brush = Brush.sweepGradient(
-                                listOf(
-                                    YandexColors.Yellow,
-                                    YandexColors.WavePink,
-                                    YandexColors.WaveViolet,
-                                    YandexColors.Yellow
-                                )
-                            ),
-                            style = Stroke(width = 4.dp.toPx())
+                            color = Color.White.copy(alpha = 0.24f),
+                            radius = size.minDimension * 0.49f,
+                            style = Stroke(
+                                width = 1.dp.toPx(),
+                                pathEffect = PathEffect.dashPathEffect(floatArrayOf(8f, 10f), -ringAngle * 0.8f)
+                            )
                         )
                     }
                     ArtworkImage(
@@ -546,12 +715,14 @@ private fun SlideFavoriteArtist(report: PeriodReport) {
                         expandable = true,
                         expandTitle = top.artistName,
                         expandSubtitle = "Фаворит #1",
-                        modifier = Modifier.size(172.dp)
+                        modifier = Modifier
+                            .size(152.dp)
+                            .border(2.dp, YandexColors.Yellow.copy(alpha = 0.75f), CircleShape)
                     )
                     Box(
                         modifier = Modifier
                             .align(Alignment.BottomEnd)
-                            .offset(x = (-6).dp, y = (-4).dp)
+                            .offset(x = (-14).dp, y = (-10).dp)
                             .clip(RoundedCornerShape(50))
                             .background(YandexColors.Yellow)
                             .border(2.dp, Color(0xFF0A0A0C), RoundedCornerShape(50))
@@ -833,8 +1004,14 @@ private fun TopLeaderboardRow(
     ratio: Float,
     highlight: Boolean
 ) {
-    val bg = if (highlight) YandexColors.Yellow.copy(alpha = 0.16f) else Color.White.copy(alpha = 0.08f)
-    val border = if (highlight) YandexColors.Yellow.copy(alpha = 0.65f) else Color.White.copy(alpha = 0.10f)
+    val rankAccent = when (rank) {
+        1 -> YandexColors.Yellow
+        2 -> Color(0xFFCBD5E1)
+        3 -> Color(0xFFF59E0B)
+        else -> YandexColors.WaveCyan.copy(alpha = 0.72f)
+    }
+    val bg = if (highlight) YandexColors.Yellow.copy(alpha = 0.14f) else Color(0xBB14141D)
+    val border = if (highlight) YandexColors.Yellow.copy(alpha = 0.60f) else rankAccent.copy(alpha = 0.22f)
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -842,19 +1019,29 @@ private fun TopLeaderboardRow(
             .background(bg)
             .border(1.dp, border, RoundedCornerShape(16.dp))
             .padding(horizontal = 12.dp, vertical = 9.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp)
+        verticalArrangement = Arrangement.spacedBy(7.dp)
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Text(
-                text = "#$rank",
-                color = if (highlight) YandexColors.Yellow else Color.White.copy(alpha = 0.65f),
-                fontSize = 15.sp,
-                fontWeight = FontWeight.Black,
-                modifier = Modifier.width(26.dp)
-            )
+            Box(
+                modifier = Modifier
+                    .width(28.dp)
+                    .height(24.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(if (rank <= 3) rankAccent.copy(alpha = 0.22f) else Color.White.copy(alpha = 0.08f))
+                    .border(0.7.dp, rankAccent.copy(alpha = if (rank <= 3) 0.55f else 0.16f), RoundedCornerShape(8.dp)),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = "0$rank",
+                    color = rankAccent,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Black,
+                    style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum")
+                )
+            }
             ArtworkImage(
                 imageUrl = imageUrl,
                 fallbackTitle = title,
@@ -863,7 +1050,9 @@ private fun TopLeaderboardRow(
                 expandable = true,
                 expandTitle = title,
                 expandSubtitle = subtitle,
-                modifier = Modifier.size(38.dp)
+                modifier = Modifier
+                    .size(38.dp)
+                    .border(0.8.dp, rankAccent.copy(alpha = 0.45f), if (isCircle) CircleShape else RoundedCornerShape(8.dp))
             )
             Column(modifier = Modifier.weight(1f)) {
                 Text(
@@ -883,12 +1072,32 @@ private fun TopLeaderboardRow(
                 )
             }
         }
-        CrispProgressBar(
-            progress = ratio,
-            color = if (highlight) YandexColors.Yellow else Color.White.copy(alpha = 0.65f),
-            trackColor = Color.White.copy(alpha = 0.10f),
-            height = 4.dp
-        )
+        // 18-segment studio LED VU intensity meter
+        Canvas(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(6.dp)
+        ) {
+            val segs = 18
+            val gap = 2.6.dp.toPx()
+            val sw = ((size.width - gap * (segs - 1)) / segs).coerceAtLeast(2f)
+            val lit = (ratio * segs).roundToInt().coerceIn(1, segs)
+            val r = CornerRadius(2.dp.toPx(), 2.dp.toPx())
+            for (s in 0 until segs) {
+                val col = when {
+                    s >= lit -> Color.White.copy(alpha = 0.08f)
+                    highlight -> if (s >= 13) Color.White else YandexColors.Yellow
+                    s >= 13 -> YandexColors.WavePink
+                    else -> rankAccent
+                }
+                drawRoundRect(
+                    color = col,
+                    topLeft = Offset(s * (sw + gap), 0f),
+                    size = Size(sw, size.height),
+                    cornerRadius = r
+                )
+            }
+        }
     }
 }
 
@@ -920,31 +1129,69 @@ private fun SlideMusicColorDna(report: PeriodReport) {
             )
         }
 
-        // Overlapping breathing 3-orb aura representing top 3 genres
+        // Animated Chromatic Frequency Prism & Intertwined 3-Wave Harmonic Oscilloscope
         StaggeredReveal(delayMs = 70) {
             Canvas(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(118.dp)
+                    .height(126.dp)
             ) {
-                val cy = size.height * 0.5f
-                val r = size.height * 0.44f
-                val dx = 14.dp.toPx() * sin(phase)
+                val w = size.width
+                val h = size.height
+                val cy = h * 0.5f
+                val cx = w * 0.5f
+                val p = phase
+
+                // Central rotating dashed prism ring
                 drawCircle(
-                    brush = Brush.radialGradient(listOf(c0.copy(alpha = 0.85f), Color.Transparent)),
-                    radius = r * 1.15f,
-                    center = Offset(size.width * 0.30f + dx, cy)
+                    color = c0.copy(alpha = 0.20f),
+                    radius = h * 0.44f,
+                    center = Offset(cx, cy),
+                    style = Stroke(
+                        width = 1.4.dp.toPx(),
+                        pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 8f), p * 26f)
+                    )
                 )
                 drawCircle(
-                    brush = Brush.radialGradient(listOf(c1.copy(alpha = 0.78f), Color.Transparent)),
-                    radius = r * 1.10f,
-                    center = Offset(size.width * 0.52f - dx * 0.7f, cy - 6.dp.toPx() * cos(phase))
+                    brush = Brush.radialGradient(
+                        listOf(c1.copy(alpha = 0.22f), Color.Transparent),
+                        center = Offset(cx, cy),
+                        radius = h * 0.46f
+                    ),
+                    radius = h * 0.46f,
+                    center = Offset(cx, cy)
                 )
-                drawCircle(
-                    brush = Brush.radialGradient(listOf(c2.copy(alpha = 0.75f), Color.Transparent)),
-                    radius = r * 1.05f,
-                    center = Offset(size.width * 0.72f + dx * 0.5f, cy + 5.dp.toPx() * cos(phase))
+
+                // 3 intertwined harmonic sinusoidal waves in the top 3 genre colors
+                val waveDefs = listOf(
+                    Triple(c0, 2.6f, 0f),
+                    Triple(c1, 3.8f, 2.0f),
+                    Triple(c2, 1.9f, 4.1f)
                 )
+                waveDefs.forEachIndexed { idx, (wCol, freq, offset) ->
+                    val path = Path()
+                    val steps = 48
+                    val maxAmp = h * (0.36f - idx * 0.05f)
+                    for (i in 0..steps) {
+                        val t = i.toFloat() / steps.toFloat()
+                        val x = t * w
+                        val env = sin(t * PI).toFloat()
+                        val y = cy + sin(t * freq * PI + p + offset).toFloat() * maxAmp * env
+                        if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
+                    }
+                    drawPath(
+                        path = path,
+                        color = wCol.copy(alpha = 0.88f),
+                        style = Stroke(width = (2.6f - idx * 0.35f).dp.toPx(), cap = StrokeCap.Round)
+                    )
+                    // Glowing node traveling along each wave
+                    val nt = ((p / (2.0 * PI).toFloat()) + idx * 0.33f) % 1f
+                    val nx = nt * w
+                    val nEnv = sin(nt * PI).toFloat()
+                    val ny = cy + sin(nt * freq * PI + p + offset).toFloat() * maxAmp * nEnv
+                    drawCircle(color = wCol.copy(alpha = 0.32f), radius = 8.dp.toPx(), center = Offset(nx, ny))
+                    drawCircle(color = Color.White, radius = 3.2.dp.toPx(), center = Offset(nx, ny))
+                }
             }
         }
 
@@ -1017,12 +1264,26 @@ private fun SlideMusicColorDna(report: PeriodReport) {
                                 fontSize = 14.sp
                             )
                         }
-                        CrispProgressBar(
-                            progress = (g.sharePercent / 100f).coerceIn(0.05f, 1f),
-                            color = gColor,
-                            trackColor = Color.White.copy(alpha = 0.14f),
-                            height = 9.dp
-                        )
+                        // 20-segment chromatic genre LED bar
+                        Canvas(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(9.dp)
+                        ) {
+                            val segs = 20
+                            val gap = 2.6.dp.toPx()
+                            val sw = ((size.width - gap * (segs - 1)) / segs).coerceAtLeast(2f)
+                            val lit = ((g.sharePercent / 100f).coerceIn(0.05f, 1f) * segs).roundToInt().coerceIn(1, segs)
+                            val r = CornerRadius(2.5.dp.toPx(), 2.5.dp.toPx())
+                            for (s in 0 until segs) {
+                                drawRoundRect(
+                                    color = if (s < lit) gColor.copy(alpha = 0.58f + (s.toFloat() / segs) * 0.42f) else Color.White.copy(alpha = 0.10f),
+                                    topLeft = Offset(s * (sw + gap), 0f),
+                                    size = Size(sw, size.height),
+                                    cornerRadius = r
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -1070,44 +1331,105 @@ private fun SlideBiorhythmFacts(report: PeriodReport) {
             }
         }
 
-        // 24-hour glowing bar skyline
+        // Animated growing 24-Hour Day/Night Horizon Wave with pulsing peak orb
         StaggeredReveal(delayMs = 150) {
             val hourly = report.hourlyMinutes
             val maxHour = (hourly.maxOrNull() ?: 1).coerceAtLeast(1)
+            val peakHour = remember(hourly) {
+                hourly.indices.maxByOrNull { hourly[it] } ?: 18
+            }
+            val pulsePhase = rememberInfiniteTransition(label = "bioPeak").animateFloat(
+                initialValue = 0f,
+                targetValue = (2.0 * PI).toFloat(),
+                animationSpec = infiniteRepeatable(tween(2000, easing = LinearEasing), RepeatMode.Restart),
+                label = "bioPulse"
+            )
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(18.dp))
-                    .background(Color.White.copy(alpha = 0.08f))
-                    .border(1.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(18.dp))
-                    .padding(14.dp),
+                    .background(Color(0xCC0E0E15))
+                    .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(18.dp))
+                    .padding(12.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Ночь · Утро · День · Вечер", color = Color.White.copy(alpha = 0.62f), fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .background(YandexColors.Yellow.copy(alpha = 0.18f))
+                            .padding(horizontal = 8.dp, vertical = 2.dp)
+                    ) {
+                        Text(
+                            text = "Пик %02d:00".format(peakHour),
+                            color = YandexColors.Yellow,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.ExtraBold
+                        )
+                    }
+                }
                 Canvas(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(92.dp)
+                        .height(106.dp)
                 ) {
-                    val gap = 3.dp.toPx()
-                    val barW = ((size.width - gap * 23f) / 24f).coerceAtLeast(2f)
-                    val radius = CornerRadius(2.dp.toPx(), 2.dp.toPx())
-                    for (h in 0 until 24) {
-                        val mins = hourly.getOrElse(h) { 0 }
-                        val ratio = ((mins.toFloat() / maxHour.toFloat()) * grow).coerceIn(0.06f, 1f)
-                        val barH = size.height * ratio
-                        val col = when (h) {
-                            in 0..5 -> YandexColors.WaveViolet
-                            in 6..11 -> YandexColors.WaveEmerald
-                            in 12..17 -> YandexColors.WaveCyan
-                            else -> YandexColors.Yellow
-                        }
-                        drawRoundRect(
-                            color = if (mins > 0) col else Color.White.copy(alpha = 0.14f),
-                            topLeft = Offset(h * (barW + gap), size.height - barH),
-                            size = Size(barW, barH),
-                            cornerRadius = radius
+                    val w = size.width
+                    val h = size.height
+                    val topPad = 14.dp.toPx()
+                    val bottomPad = 6.dp.toPx()
+                    val usableH = (h - topPad - bottomPad).coerceAtLeast(1f)
+                    val zoneCols = listOf(YandexColors.WaveViolet, YandexColors.WaveEmerald, YandexColors.WaveCyan, YandexColors.Yellow)
+                    val bandW = w / 4f
+                    for (b in 0..3) {
+                        drawRect(
+                            color = zoneCols[b].copy(alpha = 0.08f),
+                            topLeft = Offset(b * bandW, 0f),
+                            size = Size(bandW, h)
                         )
+                        if (b > 0) {
+                            drawLine(
+                                color = Color.White.copy(alpha = 0.12f),
+                                start = Offset(b * bandW, 0f),
+                                end = Offset(b * bandW, h - bottomPad),
+                                strokeWidth = 0.8.dp.toPx(),
+                                pathEffect = PathEffect.dashPathEffect(floatArrayOf(4f, 5f), 0f)
+                            )
+                        }
                     }
+
+                    val pts = (0 until 24).map { hr ->
+                        val mins = hourly.getOrElse(hr) { 0 }
+                        val ratio = ((mins.toFloat() / maxHour.toFloat()) * grow).coerceIn(0f, 1f)
+                        Offset((hr / 23f) * w, topPad + usableH * (1f - ratio))
+                    }
+                    val strokePath = Path().apply {
+                        moveTo(pts.first().x, pts.first().y)
+                        for (i in 0 until 23) {
+                            val cx = (pts[i].x + pts[i + 1].x) / 2f
+                            cubicTo(cx, pts[i].y, cx, pts[i + 1].y, pts[i + 1].x, pts[i + 1].y)
+                        }
+                    }
+                    val fillPath = Path().apply {
+                        addPath(strokePath)
+                        lineTo(w, h - bottomPad)
+                        lineTo(0f, h - bottomPad)
+                        close()
+                    }
+                    drawPath(fillPath, Brush.horizontalGradient(zoneCols.map { it.copy(alpha = 0.30f) }))
+                    drawPath(fillPath, Brush.verticalGradient(listOf(Color.Transparent, Color(0xCC0E0E15)), startY = topPad, endY = h - bottomPad))
+                    drawPath(strokePath, Brush.horizontalGradient(zoneCols), style = Stroke(width = 2.6.dp.toPx(), cap = StrokeCap.Round))
+
+                    // Pulsing beacon orb at peak hour
+                    val pk = pts[peakHour.coerceIn(0, 23)]
+                    val pulse = 0.5f + 0.5f * sin(pulsePhase.value)
+                    drawCircle(YandexColors.Yellow.copy(alpha = 0.22f + pulse * 0.20f), radius = (10f + pulse * 4f).dp.toPx(), center = pk)
+                    drawCircle(YandexColors.Yellow, radius = 4.5.dp.toPx(), center = pk)
+                    drawCircle(Color.White, radius = 2.dp.toPx(), center = pk)
                 }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -1178,21 +1500,83 @@ private fun SlideMusicPersona(report: PeriodReport) {
         }
 
         StaggeredReveal(delayMs = 80) {
+            val holoPhase = rememberInfiniteTransition(label = "vipPass").animateFloat(
+                initialValue = 0f,
+                targetValue = 1f,
+                animationSpec = infiniteRepeatable(tween(4200, easing = LinearEasing), RepeatMode.Restart),
+                label = "holoSweep"
+            )
+            // Holographic VIP Festival Backstage Pass
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(24.dp))
-                    .background(Color(0xCC13131B))
-                    .border(1.dp, accent.copy(alpha = 0.45f), RoundedCornerShape(24.dp))
-                    .padding(20.dp)
+                    .clip(RoundedCornerShape(26.dp))
+                    .background(Color(0xDA12121B))
+                    .border(
+                        width = 1.4.dp,
+                        brush = Brush.linearGradient(
+                            listOf(accent.copy(alpha = 0.85f), Color.White.copy(alpha = 0.35f), YandexColors.WaveCyan.copy(alpha = 0.65f))
+                        ),
+                        shape = RoundedCornerShape(26.dp)
+                    )
             ) {
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Canvas(modifier = Modifier.size(48.dp, 28.dp)) {
-                        val heights = floatArrayOf(0.4f, 0.78f, 1.0f, 0.65f, 0.48f)
-                        val gap = 4.dp.toPx()
-                        val barW = ((size.width - gap * 4f) / 5f).coerceAtLeast(3f)
-                        for (i in 0 until 5) {
-                            val h = size.height * heights[i]
+                // Animated holographic foil diagonal shimmer sweep
+                Canvas(modifier = Modifier.matchParentSize()) {
+                    val x = (holoPhase.value * 1.6f - 0.3f) * size.width
+                    drawRect(
+                        brush = Brush.linearGradient(
+                            colors = listOf(Color.Transparent, accent.copy(alpha = 0.14f), Color.White.copy(alpha = 0.10f), Color.Transparent),
+                            start = Offset(x - 100f, 0f),
+                            end = Offset(x + 120f, size.height)
+                        )
+                    )
+                }
+
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(18.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    // Die-cut lanyard slot + micro header
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "VIP BACKSTAGE",
+                            color = accent,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Black,
+                            letterSpacing = 1.2.sp
+                        )
+                        Box(
+                            modifier = Modifier
+                                .width(42.dp)
+                                .height(8.dp)
+                                .clip(RoundedCornerShape(50))
+                                .background(Color(0xFF06060A))
+                                .border(0.8.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(50))
+                        )
+                        Text(
+                            text = "TG WAVE",
+                            color = Color.White.copy(alpha = 0.55f),
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = 0.8.sp
+                        )
+                    }
+
+                    // Animated 9-bar vocal waveform emblem
+                    Canvas(modifier = Modifier.size(72.dp, 26.dp)) {
+                        val baseH = floatArrayOf(0.32f, 0.56f, 0.88f, 0.62f, 1.0f, 0.72f, 0.90f, 0.50f, 0.34f)
+                        val gap = 3.5.dp.toPx()
+                        val barW = ((size.width - gap * (baseH.size - 1)) / baseH.size).coerceAtLeast(3f)
+                        val ph = holoPhase.value * (2.0 * PI).toFloat()
+                        for (i in baseH.indices) {
+                            val mod = 0.65f + 0.35f * abs(sin(ph + i * 0.7f))
+                            val h = size.height * (baseH[i] * mod).coerceIn(0.20f, 1f)
                             drawRoundRect(
                                 brush = Brush.verticalGradient(listOf(accent, YandexColors.WavePink)),
                                 topLeft = Offset(i * (barW + gap), (size.height - h) / 2f),
@@ -1205,8 +1589,8 @@ private fun SlideMusicPersona(report: PeriodReport) {
                     Text(
                         text = persona.title,
                         color = Color.White,
-                        fontSize = 34.sp,
-                        lineHeight = 38.sp,
+                        fontSize = 32.sp,
+                        lineHeight = 36.sp,
                         fontWeight = FontWeight.ExtraBold
                     )
                     Text(
@@ -1218,9 +1602,38 @@ private fun SlideMusicPersona(report: PeriodReport) {
                     Text(
                         text = persona.description,
                         color = Color.White.copy(alpha = 0.85f),
-                        fontSize = 15.sp,
-                        lineHeight = 20.sp
+                        fontSize = 14.sp,
+                        lineHeight = 19.sp
                     )
+
+                    // Perforated ticket stub divider + waveform barcode + serial
+                    Canvas(modifier = Modifier.fillMaxWidth().height(1.dp)) {
+                        drawLine(
+                            color = Color.White.copy(alpha = 0.22f),
+                            start = Offset.Zero,
+                            end = Offset(size.width, 0f),
+                            strokeWidth = 1.dp.toPx(),
+                            pathEffect = PathEffect.dashPathEffect(floatArrayOf(8f, 6f), 0f)
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        StoryWaveformBarcode(
+                            seed = report.totalMinutes + report.uniqueArtists * 7,
+                            color = Color.White.copy(alpha = 0.72f),
+                            modifier = Modifier.width(116.dp).height(20.dp)
+                        )
+                        Text(
+                            text = "#${report.totalMinutes}-${report.uniqueArtists}",
+                            color = accent.copy(alpha = 0.90f),
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Black,
+                            style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum")
+                        )
+                    }
                 }
             }
         }
@@ -1440,11 +1853,32 @@ private fun SlideCollectiblePoster(
                     }
                 }
 
+                // Perforated souvenir concert ticket tear line with side punch cutouts
+                Box(modifier = Modifier.fillMaxWidth().height(16.dp), contentAlignment = Alignment.Center) {
+                    Canvas(modifier = Modifier.fillMaxSize()) {
+                        val cy = size.height / 2f
+                        drawLine(
+                            color = secondaryText.copy(alpha = 0.35f),
+                            start = Offset(6.dp.toPx(), cy),
+                            end = Offset(size.width - 6.dp.toPx(), cy),
+                            strokeWidth = 1.dp.toPx(),
+                            pathEffect = PathEffect.dashPathEffect(floatArrayOf(7f, 6f), 0f)
+                        )
+                        drawCircle(color = Color(0xFF0A0A10), radius = 7.dp.toPx(), center = Offset(-10.dp.toPx(), cy))
+                        drawCircle(color = Color(0xFF0A0A10), radius = 7.dp.toPx(), center = Offset(size.width + 10.dp.toPx(), cy))
+                    }
+                }
+
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
+                    StoryWaveformBarcode(
+                        seed = report.totalPlays * 13 + report.totalMinutes,
+                        color = primaryText.copy(alpha = 0.65f),
+                        modifier = Modifier.width(68.dp).height(16.dp)
+                    )
                     Text(
                         text = "ТГ Волна",
                         color = secondaryText,
@@ -1602,38 +2036,87 @@ private fun SpinningVinylArt(
         animationSpec = infiniteRepeatable(tween(8000, easing = LinearEasing)),
         label = "vinylAngle"
     )
+    val microVibe by infinite.animateFloat(
+        initialValue = -0.8f,
+        targetValue = 0.8f,
+        animationSpec = infiniteRepeatable(tween(900, easing = FastOutSlowInEasing), RepeatMode.Reverse),
+        label = "armVibe"
+    )
 
     Box(
         modifier = Modifier
-            .width(236.dp)
-            .height(172.dp),
+            .width(256.dp)
+            .height(178.dp),
         contentAlignment = Alignment.CenterStart
     ) {
         // Rotating grooved vinyl disc peeking out to the right
         Canvas(
             modifier = Modifier
                 .align(Alignment.CenterEnd)
+                .padding(end = 10.dp)
                 .size(152.dp)
                 .graphicsLayer { rotationZ = angle }
         ) {
             val r = size.minDimension / 2f
-            drawCircle(Color(0xFF101015), radius = r)
-            for (ring in listOf(0.88f, 0.76f, 0.64f, 0.52f)) {
+            drawCircle(Color(0xFF101016), radius = r)
+            for (ring in listOf(0.90f, 0.79f, 0.68f, 0.57f, 0.46f)) {
                 drawCircle(
-                    color = Color.White.copy(alpha = 0.08f),
+                    color = Color.White.copy(alpha = if (ring > 0.7f) 0.11f else 0.06f),
                     radius = r * ring,
-                    style = Stroke(width = 1.dp.toPx())
+                    style = Stroke(width = 0.9.dp.toPx())
                 )
             }
-            // Light reflection highlight notch to make spinning visibly legible
+            // Twin specular sheen arcs so rotation is vivid
             drawArc(
-                color = Color.White.copy(alpha = 0.14f),
-                startAngle = -20f,
-                sweepAngle = 55f,
+                color = Color.White.copy(alpha = 0.16f),
+                startAngle = -24f,
+                sweepAngle = 52f,
+                useCenter = true
+            )
+            drawArc(
+                color = Color.White.copy(alpha = 0.10f),
+                startAngle = 156f,
+                sweepAngle = 52f,
                 useCenter = true
             )
             drawCircle(accentColor, radius = r * 0.34f)
+            drawCircle(Color(0xFF0A0A0D), radius = r * 0.23f, style = Stroke(width = 1.2.dp.toPx()))
             drawCircle(Color(0xFF0A0A0D), radius = r * 0.09f)
+        }
+
+        // Pivoting metallic Turntable Tonearm, Counterweight & Glowing Stylus Needle
+        Canvas(
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .size(92.dp, 138.dp)
+        ) {
+            val pivot = Offset(size.width - 14.dp.toPx(), 16.dp.toPx())
+            val headX = size.width * 0.34f + microVibe
+            val headY = size.height * 0.70f
+            val bend = Offset(pivot.x - 10.dp.toPx(), size.height * 0.48f)
+
+            // Pivot housing
+            drawCircle(Color(0xFF2B2B36), radius = 11.dp.toPx(), center = pivot)
+            drawCircle(Color.White.copy(alpha = 0.45f), radius = 6.dp.toPx(), center = pivot)
+            // Counterweight behind pivot
+            drawLine(
+                color = Color(0xFF8E95A5),
+                start = Offset(pivot.x + 2.dp.toPx(), pivot.y - 10.dp.toPx()),
+                end = pivot,
+                strokeWidth = 5.dp.toPx(),
+                cap = StrokeCap.Round
+            )
+            // Metallic arm tube
+            val armPath = Path().apply {
+                moveTo(pivot.x, pivot.y)
+                lineTo(bend.x, bend.y)
+                lineTo(headX, headY)
+            }
+            drawPath(armPath, Color(0xFFCBD5E1), style = Stroke(width = 3.2.dp.toPx(), cap = StrokeCap.Round))
+            // Headshell + glowing stylus dot
+            drawLine(Color(0xFF1F2430), Offset(headX + 2.dp.toPx(), headY - 4.dp.toPx()), Offset(headX - 4.dp.toPx(), headY + 12.dp.toPx()), 7.dp.toPx(), StrokeCap.Round)
+            drawCircle(accentColor.copy(alpha = 0.45f), radius = 5.dp.toPx(), center = Offset(headX - 4.dp.toPx(), headY + 12.dp.toPx()))
+            drawCircle(Color.White, radius = 2.dp.toPx(), center = Offset(headX - 4.dp.toPx(), headY + 12.dp.toPx()))
         }
 
         ArtworkImage(
@@ -1644,9 +2127,52 @@ private fun SpinningVinylArt(
             expandTitle = trackTitle,
             expandSubtitle = fallbackTitle,
             modifier = Modifier
-                .size(168.dp)
+                .size(164.dp)
                 .border(1.5.dp, Color.White.copy(alpha = 0.25f), RoundedCornerShape(22.dp))
         )
+
+        // Repeat infinity badge anchored bottom-left of sleeve
+        Box(
+            modifier = Modifier
+                .align(Alignment.BottomStart)
+                .offset(x = 8.dp, y = (-8).dp)
+                .clip(RoundedCornerShape(50))
+                .background(Color(0xE60A0A10))
+                .border(1.dp, accentColor.copy(alpha = 0.72f), RoundedCornerShape(50))
+                .padding(horizontal = 9.dp, vertical = 2.dp)
+        ) {
+            Text(
+                text = "∞",
+                color = accentColor,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Black
+            )
+        }
+    }
+}
+
+@Composable
+private fun StoryWaveformBarcode(
+    seed: Int,
+    color: Color,
+    modifier: Modifier = Modifier
+) {
+    Canvas(modifier = modifier) {
+        val bars = 24
+        val gap = 1.6.dp.toPx()
+        val bw = ((size.width - gap * (bars - 1)) / bars).coerceAtLeast(1.2f)
+        val r = CornerRadius(1.dp.toPx(), 1.dp.toPx())
+        for (i in 0 until bars) {
+            val hash = abs(sin((seed + i * 37) * 1.17))
+            val frac = (0.28 + 0.72 * hash).toFloat()
+            val bh = size.height * frac
+            drawRoundRect(
+                color = color,
+                topLeft = Offset(i * (bw + gap), (size.height - bh) / 2f),
+                size = Size(bw, bh),
+                cornerRadius = r
+            )
+        }
     }
 }
 
@@ -1661,9 +2187,22 @@ private fun FannedCoverCollage(
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .height(112.dp),
+            .height(116.dp),
         contentAlignment = Alignment.Center
     ) {
+        // Golden audio-tape wave ribbon weaving behind covers
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val cy = size.height / 2f
+            val ribbon = Path().apply {
+                moveTo(0f, cy + 16.dp.toPx())
+                cubicTo(size.width * 0.28f, cy - 28.dp.toPx(), size.width * 0.72f, cy + 28.dp.toPx(), size.width, cy - 12.dp.toPx())
+            }
+            drawPath(
+                path = ribbon,
+                brush = Brush.horizontalGradient(listOf(Color.Transparent, YandexColors.Yellow.copy(alpha = 0.65f), YandexColors.WavePink.copy(alpha = 0.50f), Color.Transparent)),
+                style = Stroke(width = 2.4.dp.toPx(), cap = StrokeCap.Round)
+            )
+        }
         urls.take(3).forEachIndexed { idx, url ->
             val rot = angles.getOrElse(idx) { 0f }
             val dx = offsetsX.getOrElse(idx) { 0.dp }

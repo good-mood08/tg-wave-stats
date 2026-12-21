@@ -60,6 +60,27 @@ private sealed interface DetailRoute {
     data class Track(val artist: String, val title: String, val followLive: Boolean = false) : DetailRoute
 }
 
+enum class DayExplorerMode {
+    BY_DATE,
+    BY_WEEKDAY
+}
+
+data class DayExplorerState(
+    val mode: DayExplorerMode = DayExplorerMode.BY_DATE,
+    val selectedDate: LocalDate = LocalDate.now(),
+    val selectedWeekdayMon0To6: Int = LocalDate.now().dayOfWeek.value - 1,
+    val dateEvents: List<ListeningEvent> = emptyList(),
+    val weekdayEvents: List<ListeningEvent> = emptyList(),
+    val weekDayMinutes: List<Pair<LocalDate, Int>> = emptyList(),
+    val matchingWeekdayDates: List<Pair<LocalDate, Int>> = emptyList(),
+    val weekdayShowsAllTimeFallback: Boolean = false
+)
+
+private sealed interface DayExplorerRequest {
+    data class ByDate(val date: LocalDate) : DayExplorerRequest
+    data class ByWeekday(val weekdayMon0To6: Int, val anchorDate: LocalDate = LocalDate.now()) : DayExplorerRequest
+}
+
 data class LyricsUiState(
     val visible: Boolean = false,
     val followLive: Boolean = false,
@@ -88,6 +109,7 @@ data class MainUiState(
     val activeDetail: DetailScreenState? = null,
     val selectedCalendarDate: LocalDate? = null,
     val selectedDateEvents: List<ListeningEvent> = emptyList(),
+    val dayExplorer: DayExplorerState? = null,
     val hasNotificationAccess: Boolean = false,
     val isIgnoringBatteryOpt: Boolean = false,
     val isListenerBound: Boolean = false,
@@ -113,6 +135,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     )
     private val _detailRoutes = MutableStateFlow<List<DetailRoute>>(emptyList())
     private val _selectedCalendarDate = MutableStateFlow<LocalDate?>(null)
+    private val _dayExplorerRequest = MutableStateFlow<DayExplorerRequest?>(null)
     private val _showWrapped = MutableStateFlow(false)
     private val _lyricsUi = MutableStateFlow(LyricsUiState())
     private val _recognitionTarget = MutableStateFlow<RecognitionTarget>(RecognitionTarget.Hidden)
@@ -214,15 +237,26 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
         viewModelScope.launch {
-            _selectedCalendarDate.collect { date ->
-                val events = if (date != null) {
-                    withContext(Dispatchers.IO) { repository.loadEventsForDate(date) }
-                } else {
-                    emptyList()
+            combine(
+                _dayExplorerRequest,
+                _selectedFilter,
+                repository.eventsVersion
+            ) { req, filter, _ -> req to filter }.collect { (req, filter) ->
+                if (req == null) {
+                    _uiState.value = _uiState.value.copy(
+                        selectedCalendarDate = null,
+                        selectedDateEvents = emptyList(),
+                        dayExplorer = null
+                    )
+                    return@collect
+                }
+                val explorer = withContext(Dispatchers.IO) {
+                    buildDayExplorerState(req, filter)
                 }
                 _uiState.value = _uiState.value.copy(
-                    selectedCalendarDate = date,
-                    selectedDateEvents = events
+                    selectedCalendarDate = if (explorer.mode == DayExplorerMode.BY_DATE) explorer.selectedDate else null,
+                    selectedDateEvents = explorer.dateEvents,
+                    dayExplorer = explorer
                 )
             }
         }
@@ -581,12 +615,138 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun openDateEvents(dateIso: String) {
+        val today = LocalDate.now()
         val parsed = runCatching { LocalDate.parse(dateIso) }.getOrNull() ?: return
-        _selectedCalendarDate.value = parsed
+        val clamped = if (parsed.isAfter(today)) today else parsed
+        _selectedCalendarDate.value = clamped
+        _dayExplorerRequest.value = DayExplorerRequest.ByDate(clamped)
+    }
+
+    fun openTodayEvents() {
+        val today = LocalDate.now()
+        _selectedCalendarDate.value = today
+        _dayExplorerRequest.value = DayExplorerRequest.ByDate(today)
+    }
+
+    fun selectExplorerDate(date: LocalDate) {
+        val today = LocalDate.now()
+        val clamped = if (date.isAfter(today)) today else date
+        _selectedCalendarDate.value = clamped
+        _dayExplorerRequest.value = DayExplorerRequest.ByDate(clamped)
+    }
+
+    fun openWeekdayEvents(weekdayMon0To6: Int) {
+        val safeDay = weekdayMon0To6.coerceIn(0, 6)
+        val anchor = when (val cur = _dayExplorerRequest.value) {
+            is DayExplorerRequest.ByDate -> cur.date
+            is DayExplorerRequest.ByWeekday -> cur.anchorDate
+            null -> LocalDate.now()
+        }
+        _dayExplorerRequest.value = DayExplorerRequest.ByWeekday(safeDay, anchor)
+    }
+
+    fun setDayExplorerMode(mode: DayExplorerMode) {
+        val cur = _dayExplorerRequest.value ?: return
+        when (mode) {
+            DayExplorerMode.BY_DATE -> {
+                val target = when (cur) {
+                    is DayExplorerRequest.ByDate -> cur.date
+                    is DayExplorerRequest.ByWeekday -> {
+                        _uiState.value.dayExplorer?.matchingWeekdayDates?.firstOrNull()?.first
+                            ?: cur.anchorDate
+                    }
+                }
+                selectExplorerDate(target)
+            }
+            DayExplorerMode.BY_WEEKDAY -> {
+                val wd = when (cur) {
+                    is DayExplorerRequest.ByDate -> cur.date.dayOfWeek.value - 1
+                    is DayExplorerRequest.ByWeekday -> cur.weekdayMon0To6
+                }
+                openWeekdayEvents(wd)
+            }
+        }
     }
 
     fun closeDateEvents() {
         _selectedCalendarDate.value = null
+        _dayExplorerRequest.value = null
+    }
+
+    private fun buildDayExplorerState(
+        req: DayExplorerRequest,
+        filter: PeriodFilter
+    ): DayExplorerState {
+        val zone = java.time.ZoneId.systemDefault()
+        val allEvents = repository.loadAllEvents()
+        val eventsByDate = allEvents.groupBy { ev ->
+            java.time.Instant.ofEpochMilli(ev.playedAtEpochMs).atZone(zone).toLocalDate()
+        }
+        val filteredEvents = when (filter) {
+            is PeriodFilter.Month -> allEvents.filter { ev ->
+                val d = java.time.Instant.ofEpochMilli(ev.playedAtEpochMs).atZone(zone).toLocalDate()
+                d.year == filter.year && d.monthValue == filter.month
+            }
+            is PeriodFilter.Year -> allEvents.filter { ev ->
+                val d = java.time.Instant.ofEpochMilli(ev.playedAtEpochMs).atZone(zone).toLocalDate()
+                d.year == filter.year
+            }
+            PeriodFilter.AllTime -> allEvents
+        }
+
+        val today = LocalDate.now()
+        val selectedDate = when (req) {
+            is DayExplorerRequest.ByDate -> req.date
+            is DayExplorerRequest.ByWeekday -> req.anchorDate
+        }
+        val selectedWeekday = when (req) {
+            is DayExplorerRequest.ByDate -> req.date.dayOfWeek.value - 1
+            is DayExplorerRequest.ByWeekday -> req.weekdayMon0To6
+        }
+        val monday = selectedDate.with(java.time.temporal.TemporalAdjusters.previousOrSame(java.time.DayOfWeek.MONDAY))
+        val weekDayMinutes = (0L..6L).map { offset ->
+            val d = monday.plusDays(offset)
+            val mins = ((eventsByDate[d]?.sumOf { it.listenedMs.coerceAtLeast(0L) } ?: 0L) / 60_000.0)
+                .let { kotlin.math.round(it).toInt() }
+            d to mins
+        }
+        val dateEvents = eventsByDate[selectedDate].orEmpty()
+
+        val periodWdEvents = filteredEvents.filter { ev ->
+            val d = java.time.Instant.ofEpochMilli(ev.playedAtEpochMs).atZone(zone).toLocalDate()
+            (d.dayOfWeek.value - 1) == selectedWeekday
+        }
+        val useFallbackAllTime = periodWdEvents.isEmpty() && filter !is PeriodFilter.AllTime
+        val effectiveWdEvents = if (useFallbackAllTime) {
+            allEvents.filter { ev ->
+                val d = java.time.Instant.ofEpochMilli(ev.playedAtEpochMs).atZone(zone).toLocalDate()
+                (d.dayOfWeek.value - 1) == selectedWeekday
+            }
+        } else {
+            periodWdEvents
+        }
+        val matchingDates = linkedMapOf<LocalDate, Long>()
+        if ((today.dayOfWeek.value - 1) == selectedWeekday) {
+            matchingDates[today] = eventsByDate[today]?.sumOf { it.listenedMs.coerceAtLeast(0L) } ?: 0L
+        }
+        for (ev in effectiveWdEvents) {
+            val d = java.time.Instant.ofEpochMilli(ev.playedAtEpochMs).atZone(zone).toLocalDate()
+            matchingDates[d] = (matchingDates[d] ?: 0L) + ev.listenedMs.coerceAtLeast(0L)
+        }
+        val sortedDates = matchingDates.entries
+            .sortedByDescending { it.key }
+            .map { (d, ms) -> d to kotlin.math.round(ms / 60_000.0).toInt() }
+
+        return DayExplorerState(
+            mode = if (req is DayExplorerRequest.ByDate) DayExplorerMode.BY_DATE else DayExplorerMode.BY_WEEKDAY,
+            selectedDate = selectedDate,
+            selectedWeekdayMon0To6 = selectedWeekday,
+            dateEvents = dateEvents,
+            weekdayEvents = effectiveWdEvents,
+            weekDayMinutes = weekDayMinutes,
+            matchingWeekdayDates = sortedDates,
+            weekdayShowsAllTimeFallback = useFallbackAllTime && effectiveWdEvents.isNotEmpty()
+        )
     }
 
     fun popDetail() {

@@ -123,10 +123,19 @@ fun TrackDetailScreen(
     var showEditDialog by remember { mutableStateOf(false) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
 
-    val isThisTrackLive = liveNowPlaying != null &&
-        liveNowPlaying.title.equals(detail.title, ignoreCase = true) &&
-        (liveNowPlaying.artist.equals(detail.artistName, ignoreCase = true) ||
-            liveNowPlaying.artist.contains(detail.primaryArtist, ignoreCase = true))
+    val isThisTrackLive = liveNowPlaying != null && run {
+        fun norm(s: String) = s.trim().lowercase().replace('ё', 'е')
+        val lTitle = norm(liveNowPlaying.title)
+        val dTitle = norm(detail.title)
+        val titleOk = lTitle == dTitle || (lTitle.substringBefore(" (").trim() == dTitle.substringBefore(" (").trim())
+        val lArt = norm(liveNowPlaying.artist)
+        val dArt = norm(detail.artistName)
+        val dPrim = norm(detail.primaryArtist)
+        val artistOk = lArt == dArt || lArt == dPrim ||
+            (dPrim.length >= 2 && lArt.contains(dPrim)) ||
+            (lArt.length >= 2 && dArt.contains(lArt))
+        titleOk && artistOk
+    }
 
     val effectivePlaying = isThisTrackLive && liveNowPlaying?.isPlaying == true
     val effectivePosMs = if (isThisTrackLive) (liveNowPlaying?.positionMs ?: 0L) else 0L
@@ -527,8 +536,8 @@ fun TrackDetailScreen(
                                     detail.primaryArtist,
                                     detail.title,
                                     effectiveCover,
-                                    effectiveDurMs,
-                                    followLive && isThisTrackLive
+                                    if (isThisTrackLive && (liveNowPlaying?.durationMs ?: 0L) > 0L) liveNowPlaying!!.durationMs else effectiveDurMs,
+                                    followLive || isThisTrackLive
                                 )
                             },
                             colors = ButtonDefaults.buttonColors(

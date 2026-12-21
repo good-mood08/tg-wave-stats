@@ -1,10 +1,17 @@
 package ru.tgwave.stats.ui.components
 
+import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import kotlin.math.PI
+import kotlin.math.sin
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -176,91 +183,178 @@ fun YandexMiniPlayerBar(
         formatTrackTime(liveNowPlaying.positionMs)
     }
 
+    val oscPhase = if (liveNowPlaying.isPlaying) {
+        rememberInfiniteTransition(label = "miniOsc").animateFloat(
+            initialValue = 0f,
+            targetValue = (2.0 * PI).toFloat(),
+            animationSpec = infiniteRepeatable(tween(3400, easing = LinearEasing), RepeatMode.Restart),
+            label = "oscPhase"
+        )
+    } else {
+        null
+    }
+
     Column(
         modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = 10.dp, vertical = 6.dp)
             .clip(RoundedCornerShape(16.dp))
-            .background(Color(0xFF191920))
-            .border(0.8.dp, Color.White.copy(alpha = 0.10f), RoundedCornerShape(16.dp))
+            .background(Color(0xFF17171F))
+            .border(0.8.dp, Color.White.copy(alpha = 0.11f), RoundedCornerShape(16.dp))
             .clickable(onClick = onClick)
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 10.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            val remoteUrl = (coverUrl ?: liveNowPlaying.artistImageUrl)
-                ?.takeIf { it.startsWith("http", ignoreCase = true) }
-            SleeveWithPeekingVinyl(
-                imageUrl = remoteUrl,
-                directBitmap = if (remoteUrl == null) liveNowPlaying.coverBitmap else null,
-                fallbackTitle = liveNowPlaying.artist,
-                sleeveSize = 40.dp,
-                vinylPeek = 13.dp,
-                labelColor = YandexColors.Yellow,
-                cornerRadius = 8.dp,
-                spinning = liveNowPlaying.isPlaying,
-                spinDurationMs = 7500,
-                expandable = true,
-                expandTitle = liveNowPlaying.title,
-                expandSubtitle = liveNowPlaying.artist
-            )
-            Spacer(modifier = Modifier.width(10.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = liveNowPlaying.title,
-                    color = YandexColors.TextPrimary,
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+        Box(modifier = Modifier.fillMaxWidth()) {
+            // Live scrolling dual-sine broadcast oscilloscope ribbon across background
+            Canvas(modifier = Modifier.matchParentSize()) {
+                val w = size.width
+                val h = size.height
+                val midY = h * 0.56f
+                val phase = oscPhase?.value ?: 0.7f
+                val ampBoost = if (liveNowPlaying.isPlaying) {
+                    (0.75f + (beat?.kick ?: 0.25f) * 0.85f)
+                } else {
+                    0.28f
+                }
+                val amp1 = 5.5.dp.toPx() * ampBoost
+                val amp2 = 3.2.dp.toPx() * ampBoost
+                val p1 = Path()
+                val p2 = Path()
+                val steps = 36
+                for (i in 0..steps) {
+                    val t = i.toFloat() / steps.toFloat()
+                    val x = t * w
+                    val env = sin(t * PI).toFloat()
+                    val y1 = midY + sin((t * 4.5 * PI + phase)).toFloat() * amp1 * env
+                    val y2 = midY + sin((t * 7.0 * PI - phase * 1.4)).toFloat() * amp2 * env
+                    if (i == 0) {
+                        p1.moveTo(x, y1)
+                        p2.moveTo(x, y2)
+                    } else {
+                        p1.lineTo(x, y1)
+                        p2.lineTo(x, y2)
+                    }
+                }
+                drawPath(
+                    path = p1,
+                    brush = Brush.horizontalGradient(
+                        listOf(
+                            Color.Transparent,
+                            YandexColors.Yellow.copy(alpha = if (liveNowPlaying.isPlaying) 0.16f else 0.06f),
+                            YandexColors.WaveCyan.copy(alpha = if (liveNowPlaying.isPlaying) 0.14f else 0.05f),
+                            Color.Transparent
+                        )
+                    ),
+                    style = Stroke(width = 1.4.dp.toPx(), cap = StrokeCap.Round)
                 )
-                Text(
-                    text = "${liveNowPlaying.artist} • ${TelegramPackages.humanName(liveNowPlaying.packageName)}",
-                    color = YandexColors.TextSecondary,
-                    fontSize = 12.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                drawPath(
+                    path = p2,
+                    color = YandexColors.WavePink.copy(alpha = if (liveNowPlaying.isPlaying) 0.09f else 0.03f),
+                    style = Stroke(width = 1.dp.toPx(), cap = StrokeCap.Round)
                 )
             }
-            Spacer(modifier = Modifier.width(8.dp))
-            Box(
+
+            Row(
                 modifier = Modifier
-                    .clip(RoundedCornerShape(50))
-                    .background(Color.White.copy(alpha = 0.12f))
-                    .clickable { onOpenLyrics() }
-                    .padding(horizontal = 9.dp, vertical = 5.dp),
-                contentAlignment = Alignment.Center
+                    .fillMaxWidth()
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
+                val remoteUrl = (coverUrl ?: liveNowPlaying.artistImageUrl)
+                    ?.takeIf { it.startsWith("http", ignoreCase = true) }
+                Box(modifier = Modifier.size(44.dp), contentAlignment = Alignment.Center) {
+                    ArtworkImage(
+                        imageUrl = remoteUrl,
+                        directBitmap = if (remoteUrl == null) liveNowPlaying.coverBitmap else null,
+                        fallbackTitle = liveNowPlaying.artist,
+                        cornerRadius = 10.dp,
+                        expandable = true,
+                        expandTitle = liveNowPlaying.title,
+                        expandSubtitle = liveNowPlaying.artist,
+                        modifier = Modifier
+                            .size(42.dp)
+                            .border(
+                                width = 1.dp,
+                                color = if (liveNowPlaying.isPlaying) YandexColors.Yellow.copy(alpha = 0.55f) else Color.White.copy(alpha = 0.18f),
+                                shape = RoundedCornerShape(10.dp)
+                            )
+                    )
+                    if (liveNowPlaying.isPlaying) {
+                        Canvas(
+                            modifier = Modifier
+                                .align(Alignment.BottomEnd)
+                                .size(12.dp)
+                        ) {
+                            val pulse = (0.5f + 0.5f * sin((oscPhase?.value ?: 0f) * 2f)).coerceIn(0f, 1f)
+                            drawCircle(
+                                color = Color(0xFF0A0A0E),
+                                radius = size.minDimension * 0.5f
+                            )
+                            drawCircle(
+                                color = YandexColors.Yellow.copy(alpha = 0.28f + pulse * 0.35f),
+                                radius = size.minDimension * 0.42f
+                            )
+                            drawCircle(
+                                color = YandexColors.Yellow,
+                                radius = size.minDimension * 0.25f
+                            )
+                        }
+                    }
+                }
+                Spacer(modifier = Modifier.width(10.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = liveNowPlaying.title,
+                        color = YandexColors.TextPrimary,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = "${liveNowPlaying.artist} • ${TelegramPackages.humanName(liveNowPlaying.packageName)}",
+                        color = YandexColors.TextSecondary,
+                        fontSize = 12.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Spacer(modifier = Modifier.width(8.dp))
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(Color.White.copy(alpha = 0.12f))
+                        .clickable { onOpenLyrics() }
+                        .padding(horizontal = 9.dp, vertical = 5.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "Текст",
+                        color = Color.White,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+                Spacer(modifier = Modifier.width(8.dp))
+                if (beat != null) {
+                    BeatEqualizerBars(
+                        beat = beat,
+                        isPlaying = liveNowPlaying.isPlaying,
+                        color = YandexColors.Yellow
+                    )
+                } else {
+                    AnimatedEqualizerBars(
+                        isPlaying = liveNowPlaying.isPlaying,
+                        color = YandexColors.Yellow
+                    )
+                }
+                Spacer(modifier = Modifier.width(4.dp))
                 Text(
-                    text = "Текст",
-                    color = Color.White,
-                    fontSize = 11.sp,
+                    text = "›",
+                    color = YandexColors.TextMuted,
+                    fontSize = 18.sp,
                     fontWeight = FontWeight.Bold
                 )
             }
-            Spacer(modifier = Modifier.width(8.dp))
-            if (beat != null) {
-                BeatEqualizerBars(
-                    beat = beat,
-                    isPlaying = liveNowPlaying.isPlaying,
-                    color = YandexColors.Yellow
-                )
-            } else {
-                AnimatedEqualizerBars(
-                    isPlaying = liveNowPlaying.isPlaying,
-                    color = YandexColors.Yellow
-                )
-            }
-            Spacer(modifier = Modifier.width(4.dp))
-            Text(
-                text = "›",
-                color = YandexColors.TextMuted,
-                fontSize = 18.sp,
-                fontWeight = FontWeight.Bold
-            )
         }
         CrispProgressBar(
             progress = progress,

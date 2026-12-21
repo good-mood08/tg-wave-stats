@@ -40,6 +40,7 @@ class LyricsRepository(private val db: StatsDatabaseHelper) {
     private val lrcTimestampRegex = Regex("\\[(\\d{1,3}):(\\d{2})(?:[.:](\\d{1,3}))?]")
     private val wordTimestampRegex = Regex("<(\\d{1,3}):(\\d{2})(?:[.:](\\d{1,3}))?>")
     private val tempoModRegex = Regex("(?i)\\b(slowed|reverb|sped\\s*up|speed\\s*up|nightcore|daycore)\\b")
+    private val attemptedSyncUpgradeKeys = java.util.Collections.synchronizedSet(mutableSetOf<String>())
 
     suspend fun getLyrics(
         artist: String,
@@ -55,6 +56,7 @@ class LyricsRepository(private val db: StatsDatabaseHelper) {
         val lookupKey = "${cleanArtist.lowercase(Locale.ROOT)}::${cleanTitle.lowercase(Locale.ROOT)}"
         val rawLookupKey = "${rawNormArtist.lowercase(Locale.ROOT)}::${cleanTitle.lowercase(Locale.ROOT)}"
         val hasKnownArtist = cleanArtist.isNotBlank() && cleanArtist != "Неизвестный артист"
+        var cachedFallback: LyricsRecord? = null
         if (!forceRefresh) {
             val cached = db.getCachedLyrics(lookupKey)
                 ?: if (rawLookupKey != lookupKey) db.getCachedLyrics(rawLookupKey) else null
@@ -64,7 +66,12 @@ class LyricsRepository(private val db: StatsDatabaseHelper) {
                     lyricsArtistMatches(cached.artistName, cleanArtist) ||
                     lyricsArtistMatches(cached.artistName, rawNormArtist)
                 if (artistValid) {
-                    return@withContext recordToTrackLyrics(cached, cleanArtist, cleanTitle)
+                    val hasSynced = !cached.syncedLrc.isNullOrBlank()
+                    if (hasSynced || cached.isInstrumental || !attemptedSyncUpgradeKeys.add(lookupKey)) {
+                        return@withContext recordToTrackLyrics(cached, cleanArtist, cleanTitle)
+                    }
+                    // Plain-only cache entry: try once this session to upgrade it to synced .lrc
+                    cachedFallback = cached
                 }
             }
         }
@@ -76,20 +83,42 @@ class LyricsRepository(private val db: StatsDatabaseHelper) {
         val artistVariants = linkedSetOf(cleanArtist, foldYo(cleanArtist)).filter { it.isNotBlank() }
         val titleVariants = linkedSetOf(cleanTitle, coreTitle, foldYo(cleanTitle), foldYo(coreTitle)).filter { it.isNotBlank() }
 
-        // 1. Exact /api/get lookup (includes ё->е folded variants; skip exact duration when slowed/sped-up)
+        var bestPlainObj: JSONObject? = null
+        var bestPlainArtist = cleanArtist
+        var bestPlainTitle = cleanTitle
+        var referencePlainLyrics: String? = cachedFallback?.plainLyrics?.takeIf { it.isNotBlank() }
+
+        fun rememberPlainCandidate(obj: JSONObject, artistLbl: String, titleLbl: String) {
+            val plain = obj.optString("plainLyrics", "").takeIf { it.isNotBlank() && it != "null" } ?: return
+            if (bestPlainObj == null) {
+                bestPlainObj = obj
+                bestPlainArtist = artistLbl
+                bestPlainTitle = titleLbl
+            }
+            if (referencePlainLyrics.isNullOrBlank()) {
+                referencePlainLyrics = plain
+            }
+        }
+
+        fun hasSynced(obj: JSONObject): Boolean =
+            obj.optString("syncedLyrics", "").let { it.isNotBlank() && it != "null" }
+
+        // 1. Exact /api/get lookup (includes ё->е folded variants; never stop early on plain-only)
         if (!isTempoModified && hasKnownArtist) {
             for (aCandidate in artistVariants) {
                 for (tCandidate in titleVariants) {
-                    val exactObj = fetchExact(aCandidate, tCandidate, durationSec)
-                    if (exactObj != null && (!exactObj.optString("syncedLyrics").isNullOrBlank() ||
-                            !exactObj.optString("plainLyrics").isNullOrBlank() ||
-                            exactObj.optBoolean("instrumental", false))
-                    ) {
-                        val exactArtist = exactObj.optString("artistName", "")
-                        if (exactArtist.isBlank() || lyricsArtistMatches(exactArtist, cleanArtist)) {
+                    val exactObj = fetchExact(aCandidate, tCandidate, durationSec) ?: continue
+                    val exactSynced = hasSynced(exactObj)
+                    val exactPlain = exactObj.optString("plainLyrics", "").let { it.isNotBlank() && it != "null" }
+                    val exactInstr = exactObj.optBoolean("instrumental", false)
+                    if (!exactSynced && !exactPlain && !exactInstr) continue
+                    val exactArtist = exactObj.optString("artistName", "")
+                    if (exactArtist.isBlank() || lyricsArtistMatches(exactArtist, cleanArtist)) {
+                        if (exactSynced || exactInstr) {
                             val saved = saveRecord(lookupKey, exactObj, cleanArtist, cleanTitle, durationMs, isTempoModified)
                             return@withContext recordToTrackLyrics(saved, cleanArtist, cleanTitle)
                         }
+                        rememberPlainCandidate(exactObj, cleanArtist, cleanTitle)
                     }
                 }
             }
@@ -105,10 +134,13 @@ class LyricsRepository(private val db: StatsDatabaseHelper) {
             }
             for ((aCand, tCand) in structuredPairs) {
                 fetchStructuredSearchArray(aCand, tCand)?.let { arr ->
-                    val best = pickBestSearchItem(arr, aCand, tCand, durationSec, isTempoModified)
+                    val best = pickBestSearchItem(arr, aCand, tCand, durationSec, isTempoModified, referencePlainLyrics)
                     if (best != null) {
-                        val saved = saveRecord(lookupKey, best, cleanArtist, cleanTitle, durationMs, isTempoModified)
-                        return@withContext recordToTrackLyrics(saved, cleanArtist, cleanTitle)
+                        if (hasSynced(best) || best.optBoolean("instrumental", false)) {
+                            val saved = saveRecord(lookupKey, best, cleanArtist, cleanTitle, durationMs, isTempoModified)
+                            return@withContext recordToTrackLyrics(saved, cleanArtist, cleanTitle)
+                        }
+                        rememberPlainCandidate(best, cleanArtist, cleanTitle)
                     }
                 }
             }
@@ -125,12 +157,35 @@ class LyricsRepository(private val db: StatsDatabaseHelper) {
             foldedCoreTitle.trim()
         ).filter { it.isNotBlank() }
 
+        var titleSearchCache: JSONArray? = null
         for (q in queries) {
             val arr = fetchSearchArray(q) ?: continue
-            val best = pickBestSearchItem(arr, cleanArtist, coreTitle, durationSec, isTempoModified)
+            if (q == foldedCoreTitle.trim()) titleSearchCache = arr
+            val best = pickBestSearchItem(arr, cleanArtist, coreTitle, durationSec, isTempoModified, referencePlainLyrics)
             if (best != null) {
-                val saved = saveRecord(lookupKey, best, cleanArtist, cleanTitle, durationMs, isTempoModified)
-                return@withContext recordToTrackLyrics(saved, cleanArtist, cleanTitle)
+                if (hasSynced(best) || best.optBoolean("instrumental", false)) {
+                    val saved = saveRecord(lookupKey, best, cleanArtist, cleanTitle, durationMs, isTempoModified)
+                    return@withContext recordToTrackLyrics(saved, cleanArtist, cleanTitle)
+                }
+                rememberPlainCandidate(best, cleanArtist, cleanTitle)
+            }
+        }
+
+        // 2.2. Same-plain-lyrics fingerprint rescue: match synced .lrc uploaded under an alias/label (e.g. плм -> ПОЛМАТЕРИ)
+        if (!referencePlainLyrics.isNullOrBlank()) {
+            val arrForRescue = titleSearchCache ?: fetchSearchArray(foldedCoreTitle.trim())
+            if (arrForRescue != null) {
+                val rescued = findSyncedByPlainFingerprint(
+                    arr = arrForRescue,
+                    targetTitle = coreTitle,
+                    referencePlainLyrics = referencePlainLyrics!!,
+                    durationSec = durationSec,
+                    isTempoModified = isTempoModified
+                )
+                if (rescued != null) {
+                    val saved = saveRecord(lookupKey, rescued, cleanArtist, cleanTitle, durationMs, isTempoModified)
+                    return@withContext recordToTrackLyrics(saved, cleanArtist, cleanTitle)
+                }
             }
         }
 
@@ -145,19 +200,25 @@ class LyricsRepository(private val db: StatsDatabaseHelper) {
             )
             for ((aCand, tCand) in retryPairs) {
                 fetchStructuredSearchArray(aCand, tCand)?.let { arr ->
-                    val best = pickBestSearchItem(arr, yaArtist, yaTitle, durationSec, isTempoModified)
+                    val best = pickBestSearchItem(arr, yaArtist, yaTitle, durationSec, isTempoModified, referencePlainLyrics)
                     if (best != null) {
-                        val saved = saveRecord(lookupKey, best, yaArtist, yaTitle, durationMs, isTempoModified)
-                        return@withContext recordToTrackLyrics(saved, yaArtist, yaTitle)
+                        if (hasSynced(best) || best.optBoolean("instrumental", false)) {
+                            val saved = saveRecord(lookupKey, best, yaArtist, yaTitle, durationMs, isTempoModified)
+                            return@withContext recordToTrackLyrics(saved, yaArtist, yaTitle)
+                        }
+                        rememberPlainCandidate(best, yaArtist, yaTitle)
                     }
                 }
             }
             val yaBroad = fetchSearchArray("${foldYo(yaArtist)} ${foldYo(yaTitle)}".trim())
             if (yaBroad != null) {
-                val best = pickBestSearchItem(yaBroad, yaArtist, yaTitle, durationSec, isTempoModified)
+                val best = pickBestSearchItem(yaBroad, yaArtist, yaTitle, durationSec, isTempoModified, referencePlainLyrics)
                 if (best != null) {
-                    val saved = saveRecord(lookupKey, best, yaArtist, yaTitle, durationMs, isTempoModified)
-                    return@withContext recordToTrackLyrics(saved, yaArtist, yaTitle)
+                    if (hasSynced(best) || best.optBoolean("instrumental", false)) {
+                        val saved = saveRecord(lookupKey, best, yaArtist, yaTitle, durationMs, isTempoModified)
+                        return@withContext recordToTrackLyrics(saved, yaArtist, yaTitle)
+                    }
+                    rememberPlainCandidate(best, yaArtist, yaTitle)
                 }
             }
         }
@@ -175,28 +236,39 @@ class LyricsRepository(private val db: StatsDatabaseHelper) {
             if (gArtist.isNotBlank() && gTitle.isNotBlank()) {
                 for ((aCand, tCand) in linkedSetOf(gArtist to gTitle, foldYo(gArtist) to foldYo(gTitle))) {
                     fetchStructuredSearchArray(aCand, tCand)?.let { arr ->
-                        val best = pickBestSearchItem(arr, gArtist, gTitle, durationSec, isTempoModified)
-                        if (best != null) {
+                        val best = pickBestSearchItem(arr, gArtist, gTitle, durationSec, isTempoModified, referencePlainLyrics)
+                        if (best != null && (hasSynced(best) || best.optBoolean("instrumental", false))) {
                             val saved = saveRecord(lookupKey, best, cleanArtist, cleanTitle, durationMs, isTempoModified)
                             return@withContext recordToTrackLyrics(saved, cleanArtist, cleanTitle)
                         }
                     }
                 }
             }
-            val plainFromGenius = fetchGeniusLyricsText(gUrl)
-            if (!plainFromGenius.isNullOrBlank()) {
-                val record = LyricsRecord(
-                    lookupKey = lookupKey,
-                    trackName = gTitle.ifBlank { cleanTitle },
-                    artistName = gArtist.ifBlank { cleanArtist },
-                    syncedLrc = null,
-                    plainLyrics = plainFromGenius,
-                    isInstrumental = false,
-                    updatedAt = System.currentTimeMillis()
-                )
-                db.putCachedLyrics(record)
-                return@withContext recordToTrackLyrics(record, cleanArtist, cleanTitle)
+            if (bestPlainObj == null && cachedFallback == null) {
+                val plainFromGenius = fetchGeniusLyricsText(gUrl)
+                if (!plainFromGenius.isNullOrBlank()) {
+                    val record = LyricsRecord(
+                        lookupKey = lookupKey,
+                        trackName = gTitle.ifBlank { cleanTitle },
+                        artistName = gArtist.ifBlank { cleanArtist },
+                        syncedLrc = null,
+                        plainLyrics = plainFromGenius,
+                        isInstrumental = false,
+                        updatedAt = System.currentTimeMillis()
+                    )
+                    db.putCachedLyrics(record)
+                    return@withContext recordToTrackLyrics(record, cleanArtist, cleanTitle)
+                }
             }
+        }
+
+        // 4. Final fallback: return the best plain-only lyrics we collected (or the existing cached plain record)
+        if (bestPlainObj != null) {
+            val saved = saveRecord(lookupKey, bestPlainObj!!, bestPlainArtist, bestPlainTitle, durationMs, isTempoModified)
+            return@withContext recordToTrackLyrics(saved, bestPlainArtist, bestPlainTitle)
+        }
+        if (cachedFallback != null) {
+            return@withContext recordToTrackLyrics(cachedFallback, cleanArtist, cleanTitle)
         }
 
         null
@@ -615,7 +687,8 @@ class LyricsRepository(private val db: StatsDatabaseHelper) {
         targetArtist: String,
         targetTitle: String,
         durationSec: Int?,
-        isTempoModified: Boolean = false
+        isTempoModified: Boolean = false,
+        referencePlainLyrics: String? = null
     ): JSONObject? {
         val normArtist = normalize(targetArtist)
         val normTitle = normalize(targetTitle)
@@ -638,14 +711,35 @@ class LyricsRepository(private val db: StatsDatabaseHelper) {
             else if (hasCyrillic(normTitle) && !hasCyrillic(candTitle) && transliterateCyrillicToLatin(normTitle) == candTitle) score += 2.5f
             else continue
 
-            if (normArtist.isNotBlank() && normArtist != "неизвестный артист") {
-                if (!lyricsArtistMatches(candArtistRaw, targetArtist)) continue
-                score += if (candArtist == normArtist) 3f else 2f
+            val artistMatched = if (normArtist.isNotBlank() && normArtist != "неизвестный артист") {
+                lyricsArtistMatches(candArtistRaw, targetArtist)
             } else {
-                score += 1f
+                true
+            }
+            if (!artistMatched) {
+                // Allow a synced alias/label upload ONLY if its lyrics text matches our reference plain lyrics
+                val ref = referencePlainLyrics
+                val candText = plain ?: synced
+                if (synced != null && !ref.isNullOrBlank() && !candText.isNullOrBlank() &&
+                    plainLyricsSimilarity(candText, ref) >= 0.58f
+                ) {
+                    val candDur = obj.optDouble("duration", 0.0).toInt()
+                    val durOk = isTempoModified || durationSec == null || durationSec <= 0 || candDur <= 0 ||
+                        abs(candDur - durationSec) <= 12
+                    if (!durOk) continue
+                    score += 3.5f
+                } else {
+                    continue
+                }
+            } else {
+                score += when {
+                    normArtist.isBlank() || normArtist == "неизвестный артист" -> 1f
+                    candArtist == normArtist -> 3f
+                    else -> 2.2f
+                }
             }
 
-            if (synced != null) score += 1.5f
+            if (synced != null) score += 5.5f
             if (!isTempoModified && durationSec != null && durationSec > 0) {
                 val candDur = obj.optDouble("duration", 0.0).toInt()
                 if (candDur > 0 && abs(candDur - durationSec) <= 8) score += 1f
@@ -657,6 +751,59 @@ class LyricsRepository(private val db: StatsDatabaseHelper) {
             }
         }
         return bestObj
+    }
+
+    private fun findSyncedByPlainFingerprint(
+        arr: JSONArray,
+        targetTitle: String,
+        referencePlainLyrics: String,
+        durationSec: Int?,
+        isTempoModified: Boolean
+    ): JSONObject? {
+        val normTitle = normalize(targetTitle)
+        var bestObj: JSONObject? = null
+        var bestSim = 0f
+
+        for (i in 0 until arr.length()) {
+            val obj = arr.optJSONObject(i) ?: continue
+            val synced = obj.optString("syncedLyrics", "").takeIf { it.isNotBlank() && it != "null" } ?: continue
+            val candTitle = normalize(obj.optString("trackName", ""))
+            val titleOk = candTitle == normTitle ||
+                (normTitle.length >= 3 && (candTitle.contains(normTitle) || normTitle.contains(candTitle))) ||
+                (hasCyrillic(normTitle) && !hasCyrillic(candTitle) && transliterateCyrillicToLatin(normTitle) == candTitle)
+            if (!titleOk) continue
+
+            if (!isTempoModified && durationSec != null && durationSec > 0) {
+                val candDur = obj.optDouble("duration", 0.0).toInt()
+                if (candDur > 0 && abs(candDur - durationSec) > 12) continue
+            }
+
+            val candPlain = obj.optString("plainLyrics", "").takeIf { it.isNotBlank() && it != "null" } ?: synced
+            val sim = plainLyricsSimilarity(candPlain, referencePlainLyrics)
+            if (sim >= 0.58f && sim > bestSim) {
+                bestSim = sim
+                bestObj = obj
+            }
+        }
+        return bestObj
+    }
+
+    private fun plainLyricsSimilarity(textA: String, textB: String): Float {
+        fun tokenize(raw: String): Set<String> {
+            return wordTimestampRegex.replace(lrcTimestampRegex.replace(raw, " "), " ")
+                .lowercase(Locale.ROOT)
+                .replace('ё', 'е')
+                .replace(Regex("[^\\p{L}\\p{Nd}]+"), " ")
+                .split(' ')
+                .filter { it.length >= 3 }
+                .toSet()
+        }
+        val setA = tokenize(textA)
+        val setB = tokenize(textB)
+        val minSize = minOf(setA.size, setB.size)
+        if (minSize < 8) return 0f
+        val intersection = setA.count { it in setB }
+        return intersection.toFloat() / minSize.toFloat()
     }
 
     private fun scaleLrcTimestamps(lrc: String, ratio: Double): String {
@@ -799,9 +946,37 @@ class LyricsRepository(private val db: StatsDatabaseHelper) {
             val inter = ta.count { it in tb }
             if ((2f * inter) / (ta.size + tb.size) >= 0.62f) return true
         }
-        if (hasCyrillic(b) && !hasCyrillic(a)) {
-            val bLat = transliterateCyrillicToLatin(b)
-            if (bLat == a || (minOf(a.length, bLat.length) >= 3 && (a.contains(bLat) || bLat.contains(a)))) return true
+        val aLat = if (hasCyrillic(a)) transliterateCyrillicToLatin(a) else a
+        val bLat = if (hasCyrillic(b)) transliterateCyrillicToLatin(b) else b
+        if (aLat == bLat || (minOf(aLat.length, bLat.length) >= 3 && (aLat.contains(bLat) || bLat.contains(aLat)))) {
+            return true
+        }
+        if (isConsonantAbbreviationMatch(a, b)) return true
+        if (isConsonantAbbreviationMatch(aLat, bLat)) return true
+        return false
+    }
+
+    private fun isConsonantAbbreviationMatch(a: String, b: String): Boolean {
+        val vowels = setOf('а', 'е', 'ё', 'и', 'о', 'у', 'ы', 'э', 'ю', 'я', 'ь', 'ъ', 'й', 'a', 'e', 'i', 'o', 'u', 'y')
+        val shorter = if (a.length <= b.length) a else b
+        val longer = if (a.length <= b.length) b else a
+        val shortLetters = shorter.filter { it.isLetter() }
+        if (shortLetters.length !in 3..6) return false
+        // Must be pure consonants (abbreviation like "плм" or "тдд")
+        if (shortLetters.any { it in vowels }) return false
+        val longWords = longer.split(' ').filter { it.isNotBlank() }
+        // Exact word-initial acronym match (e.g. "тдд" <-> "три дня дождя")
+        if (longWords.size >= 2) {
+            val initials = longWords.mapNotNull { it.firstOrNull { ch -> ch.isLetter() } }.joinToString("")
+            if (initials == shortLetters) return true
+        }
+        // Consonant skeleton prefix / subsequence match (e.g. "плм" <-> "полматери" -> "плмтр")
+        val longSkeleton = longer.filter { it.isLetter() && it !in vowels }
+        if (longSkeleton.startsWith(shortLetters)) return true
+        var si = 0
+        for (ch in longSkeleton) {
+            if (ch == shortLetters[si]) si++
+            if (si == shortLetters.length) return true
         }
         return false
     }

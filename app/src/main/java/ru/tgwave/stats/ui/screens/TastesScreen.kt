@@ -81,7 +81,8 @@ fun TastesScreen(
     onOpenTrack: (String, String) -> Unit,
     onOpenArtistsChart: () -> Unit,
     onOpenYearsChart: () -> Unit = {},
-    onOpenWrapped: () -> Unit
+    onOpenWrapped: () -> Unit,
+    onOpenWeekday: (Int) -> Unit = {}
 ) {
     val report = state.report
     var showMonthPicker by remember { mutableStateOf(false) }
@@ -176,7 +177,10 @@ fun TastesScreen(
         }
 
         item {
-            SegmentedWeekdayVuCard(weekdayMinutes = report.weekdayMinutes)
+            SegmentedWeekdayVuCard(
+                weekdayMinutes = report.weekdayMinutes,
+                onOpenWeekday = onOpenWeekday
+            )
         }
 
         item {

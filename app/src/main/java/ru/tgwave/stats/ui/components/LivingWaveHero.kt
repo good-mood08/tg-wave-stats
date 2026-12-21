@@ -2,7 +2,14 @@ package ru.tgwave.stats.ui.components
 
 import android.content.Context
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import kotlin.math.PI
+import kotlin.math.sin
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -223,14 +230,33 @@ private fun HeroAmbientAuraCanvas(
                 style = Stroke(width = (1.6f - i * 0.35f).dp.toPx(), cap = StrokeCap.Round)
             )
         }
-        // Subtle concentric vinyl micro-arcs anchored upper-right
-        val arcCenter = Offset(w * 0.94f, h * 0.10f)
-        for (rIdx in 1..4) {
-            drawCircle(
-                color = Color.White.copy(alpha = 0.055f - rIdx * 0.008f),
-                radius = (34f + rIdx * 24f).dp.toPx(),
-                center = arcCenter,
-                style = Stroke(width = 0.8.dp.toPx())
+        // Subtle diagonal studio prism light rays & equalizer tick grid upper-right (no vinyl repetition)
+        val rayOrigin = Offset(w * 0.96f, h * 0.04f)
+        for (i in 0..3) {
+            val spread = (32f + i * 28f).dp.toPx()
+            drawLine(
+                brush = Brush.linearGradient(
+                    colors = listOf(primaryGlow.copy(alpha = 0.14f - i * 0.025f), Color.Transparent),
+                    start = rayOrigin,
+                    end = Offset(rayOrigin.x - spread * 2.1f, rayOrigin.y + spread * 1.35f)
+                ),
+                start = rayOrigin,
+                end = Offset(rayOrigin.x - spread * 2.1f, rayOrigin.y + spread * 1.35f),
+                strokeWidth = 1.2.dp.toPx(),
+                cap = StrokeCap.Round
+            )
+        }
+        val tickOriginX = w * 0.72f
+        val tickOriginY = h * 0.14f
+        for (t in 0 until 7) {
+            val x = tickOriginX + t * 10.dp.toPx()
+            val tickH = (6f + (t % 3) * 5f + kick * 6f).dp.toPx()
+            drawLine(
+                color = Color.White.copy(alpha = 0.08f),
+                start = Offset(x, tickOriginY),
+                end = Offset(x, tickOriginY + tickH),
+                strokeWidth = 1.5.dp.toPx(),
+                cap = StrokeCap.Round
             )
         }
 
@@ -619,25 +645,15 @@ private fun HeroCoverRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        SleeveWithPeekingVinyl(
+        StudioPrismCoverFrame(
             imageUrl = coverUrl,
             directBitmap = directBitmap,
             fallbackTitle = artist,
-            sleeveSize = 90.dp,
-            vinylPeek = 24.dp,
-            labelColor = primaryGlow,
-            cornerRadius = 16.dp,
-            spinning = isPlaying,
-            spinDurationMs = 8500,
-            onBitmapLoaded = onBitmapLoaded,
-            expandable = true,
-            expandTitle = title,
-            expandSubtitle = artist,
-            modifier = Modifier.graphicsLayer {
-                val s = 1f + if (isPlaying && kick > 0f) kick * 0.035f else 0f
-                scaleX = s
-                scaleY = s
-            }
+            title = title,
+            isPlaying = isPlaying,
+            kick = kick,
+            primaryGlow = primaryGlow,
+            onBitmapLoaded = onBitmapLoaded
         )
 
         Column(
@@ -970,6 +986,107 @@ private fun HeroModeChip(
             color = if (selected) Color.Black else YandexColors.TextSecondary,
             fontSize = 10.sp,
             fontWeight = FontWeight.Bold
+        )
+    }
+}
+
+@Composable
+private fun StudioPrismCoverFrame(
+    imageUrl: String?,
+    directBitmap: android.graphics.Bitmap?,
+    fallbackTitle: String,
+    title: String,
+    isPlaying: Boolean,
+    kick: Float,
+    primaryGlow: Color,
+    onBitmapLoaded: (ImageBitmap) -> Unit
+) {
+    val phaseState = if (isPlaying) {
+        rememberInfiniteTransition(label = "prismFrame").animateFloat(
+            initialValue = 0f,
+            targetValue = (2.0 * PI).toFloat(),
+            animationSpec = infiniteRepeatable(tween(4200, easing = LinearEasing), RepeatMode.Restart),
+            label = "prismPhase"
+        )
+    } else {
+        null
+    }
+
+    Box(
+        modifier = Modifier.size(106.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val w = size.width
+            val h = size.height
+            val phase = phaseState?.value ?: 0.5f
+            val breath = 0.5f + 0.5f * sin(phase)
+            val pad = (4.dp.toPx() - if (isPlaying) kick * 2.5.dp.toPx() else 0f).coerceAtLeast(1.dp.toPx())
+            val bracketLen = 16.dp.toPx()
+            val strokeW = 2.dp.toPx()
+
+            // Soft prismatic aura halo behind sleeve
+            drawRoundRect(
+                brush = Brush.radialGradient(
+                    colors = listOf(primaryGlow.copy(alpha = if (isPlaying) 0.22f + breath * 0.14f + kick * 0.18f else 0.12f), Color.Transparent),
+                    center = center,
+                    radius = size.minDimension * 0.62f
+                ),
+                topLeft = Offset.Zero,
+                size = size,
+                cornerRadius = CornerRadius(22.dp.toPx(), 22.dp.toPx())
+            )
+
+            // 4 L-shaped studio viewfinder corner brackets
+            val bCol = primaryGlow.copy(alpha = if (isPlaying) 0.78f + breath * 0.20f else 0.45f)
+            // Top-left
+            drawLine(bCol, Offset(pad, pad + bracketLen), Offset(pad, pad), strokeW, StrokeCap.Round)
+            drawLine(bCol, Offset(pad, pad), Offset(pad + bracketLen, pad), strokeW, StrokeCap.Round)
+            // Top-right
+            drawLine(bCol, Offset(w - pad - bracketLen, pad), Offset(w - pad, pad), strokeW, StrokeCap.Round)
+            drawLine(bCol, Offset(w - pad, pad), Offset(w - pad, pad + bracketLen), strokeW, StrokeCap.Round)
+            // Bottom-left
+            drawLine(bCol, Offset(pad, h - pad - bracketLen), Offset(pad, h - pad), strokeW, StrokeCap.Round)
+            drawLine(bCol, Offset(pad, h - pad), Offset(pad + bracketLen, h - pad), strokeW, StrokeCap.Round)
+            // Bottom-right
+            drawLine(bCol, Offset(w - pad - bracketLen, h - pad), Offset(w - pad, h - pad), strokeW, StrokeCap.Round)
+            drawLine(bCol, Offset(w - pad, h - pad), Offset(w - pad, h - pad - bracketLen), strokeW, StrokeCap.Round)
+
+            // Side micro-waveform equalizer ticks flanking the cover
+            if (isPlaying) {
+                for (i in 0 until 4) {
+                    val wave = (0.35f + 0.65f * kotlin.math.abs(sin(phase * 2f + i * 1.1f))).coerceIn(0.25f, 1f)
+                    val len = (3.5f + wave * 3.5f + kick * 2f).dp.toPx()
+                    val y = h * (0.32f + i * 0.12f)
+                    drawLine(primaryGlow.copy(alpha = 0.7f), Offset(0f, y), Offset(len, y), 1.6.dp.toPx(), StrokeCap.Round)
+                    drawLine(primaryGlow.copy(alpha = 0.7f), Offset(w - len, y), Offset(w, y), 1.6.dp.toPx(), StrokeCap.Round)
+                }
+            }
+        }
+
+        ArtworkImage(
+            imageUrl = imageUrl,
+            directBitmap = directBitmap,
+            fallbackTitle = fallbackTitle,
+            cornerRadius = 15.dp,
+            onBitmapLoaded = onBitmapLoaded,
+            expandable = true,
+            expandTitle = title,
+            expandSubtitle = fallbackTitle,
+            modifier = Modifier
+                .size(88.dp)
+                .graphicsLayer {
+                    val s = 1f + if (isPlaying && kick > 0f) kick * 0.032f else 0f
+                    scaleX = s
+                    scaleY = s
+                }
+                .border(
+                    width = 1.dp,
+                    brush = Brush.linearGradient(
+                        listOf(Color.White.copy(alpha = 0.40f), primaryGlow.copy(alpha = 0.35f), Color.White.copy(alpha = 0.12f))
+                    ),
+                    shape = RoundedCornerShape(15.dp)
+                )
         )
     }
 }

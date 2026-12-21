@@ -175,10 +175,23 @@ object ReportImageExporter {
         }
         canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), bgPaint)
 
-        // Layered Yandex Music fluid mesh glows
+        // Layered Yandex Music fluid mesh glows + flowing aurora wave ribbons
         drawRadialGlow(canvas, width * 0.20f, height * 0.14f, 540f, pal.glow1.first)
         drawRadialGlow(canvas, width * 0.88f, height * 0.44f, 580f, pal.glow2)
         drawRadialGlow(canvas, width * 0.22f, height * 0.86f, 520f, pal.glow3)
+        val wavePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            this.style = Paint.Style.STROKE
+            strokeWidth = 3f
+            color = Color.argb(46, Color.red(pal.heroNumber), Color.green(pal.heroNumber), Color.blue(pal.heroNumber))
+        }
+        for (i in 0..2) {
+            val yBase = 410f + i * 540f
+            val wp = Path().apply {
+                moveTo(-40f, yBase)
+                cubicTo(width * 0.30f, yBase - 90f, width * 0.70f, yBase + 90f, width + 40f, yBase - 35f)
+            }
+            canvas.drawPath(wp, wavePaint)
+        }
 
         val pad = 72f
         val contentWidth = width - pad * 2f
@@ -402,7 +415,7 @@ object ReportImageExporter {
             canvas.drawText(rightText, width - pad - 36f - rightW, y, rowSubPaint)
         }
 
-        // Footer with drawn 5-bar wave emblem
+        // Footer with drawn 5-bar wave emblem + mini sound-wave barcode
         drawWaveEmblemMark(canvas, pad, 1784f)
         val footerPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
             color = pal.footerText
@@ -413,6 +426,15 @@ object ReportImageExporter {
         val rightTag = report.periodLabel
         val bw = footerPaint.measureText(rightTag)
         canvas.drawText(rightTag, width - pad - bw, 1814f, footerPaint)
+        val barcodePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(120, Color.red(pal.footerText), Color.green(pal.footerText), Color.blue(pal.footerText))
+        }
+        val bcSeed = report.totalMinutes + report.totalPlays * 7
+        for (i in 0 until 28) {
+            val h = 10f + (kotlin.math.abs(kotlin.math.sin((bcSeed + i * 29) * 1.13)) * 22f).toFloat()
+            val bx = pad + i * 11f
+            canvas.drawRoundRect(RectF(bx, 1862f - h / 2f, bx + 5f, 1862f + h / 2f), 2.5f, 2.5f, barcodePaint)
+        }
 
         return bitmap
     }
