@@ -1001,16 +1001,7 @@ private fun StudioPrismCoverFrame(
     primaryGlow: Color,
     onBitmapLoaded: (ImageBitmap) -> Unit
 ) {
-    val phaseState = if (isPlaying) {
-        rememberInfiniteTransition(label = "prismFrame").animateFloat(
-            initialValue = 0f,
-            targetValue = (2.0 * PI).toFloat(),
-            animationSpec = infiniteRepeatable(tween(4200, easing = LinearEasing), RepeatMode.Restart),
-            label = "prismPhase"
-        )
-    } else {
-        null
-    }
+    val frameTime = rememberContinuousTimeSec(active = isPlaying)
 
     Box(
         modifier = Modifier.size(106.dp),
@@ -1019,7 +1010,7 @@ private fun StudioPrismCoverFrame(
         Canvas(modifier = Modifier.fillMaxSize()) {
             val w = size.width
             val h = size.height
-            val phase = phaseState?.value ?: 0.5f
+            val phase = frameTime.value * 1.5f
             val breath = 0.5f + 0.5f * sin(phase)
             val pad = (4.dp.toPx() - if (isPlaying) kick * 2.5.dp.toPx() else 0f).coerceAtLeast(1.dp.toPx())
             val bracketLen = 16.dp.toPx()

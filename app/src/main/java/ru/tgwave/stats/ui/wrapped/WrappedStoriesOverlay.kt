@@ -86,6 +86,7 @@ import ru.tgwave.stats.share.WrappedPosterStyle
 import ru.tgwave.stats.ui.components.AppIcons
 import ru.tgwave.stats.ui.components.ArtworkImage
 import ru.tgwave.stats.ui.components.CrispProgressBar
+import ru.tgwave.stats.ui.components.rememberContinuousTimeSec
 import ru.tgwave.stats.ui.theme.YandexColors
 import kotlin.math.PI
 import kotlin.math.cos
@@ -163,7 +164,8 @@ fun WrappedStoriesOverlay(
         WrappedFluidBackground(
             slide = currentSlide,
             backdropUrl = slideBackdropUrl,
-            fallbackTitle = report.persona.title
+            fallbackTitle = report.persona.title,
+            paused = effectivePaused
         )
 
         Column(
@@ -290,7 +292,8 @@ fun WrappedStoriesOverlay(
 private fun WrappedFluidBackground(
     slide: Int,
     backdropUrl: String?,
-    fallbackTitle: String
+    fallbackTitle: String,
+    paused: Boolean = false
 ) {
     val palette = when (slide) {
         0 -> Triple(YandexColors.Yellow, YandexColors.WavePink, YandexColors.WaveViolet)
@@ -318,13 +321,7 @@ private fun WrappedFluidBackground(
         else -> "ПОСТЕР"
     }
 
-    val infinite = rememberInfiniteTransition(label = "fluidBg")
-    val drift by infinite.animateFloat(
-        initialValue = 0f,
-        targetValue = (2.0 * PI).toFloat(),
-        animationSpec = infiniteRepeatable(tween(9000, easing = LinearEasing), RepeatMode.Restart),
-        label = "drift"
-    )
+    val bgTime = rememberContinuousTimeSec(active = !paused, seedFromWallClock = true)
 
     Box(modifier = Modifier.fillMaxSize()) {
         if (!backdropUrl.isNullOrBlank()) {
@@ -351,6 +348,7 @@ private fun WrappedFluidBackground(
         Canvas(modifier = Modifier.fillMaxSize()) {
             val w = size.width
             val h = size.height
+            val drift = bgTime.value * 0.65f
             drawRect(
                 brush = Brush.linearGradient(
                     colors = listOf(Color(0xD407070C), Color(0xBD0D0B16), Color(0xDC06060A)),
@@ -553,12 +551,7 @@ private fun SlideUnpackIntro(report: PeriodReport) {
         }
 
         StaggeredReveal(delayMs = 140) {
-            val wavePhase = rememberInfiniteTransition(label = "introWave").animateFloat(
-                initialValue = 0f,
-                targetValue = (2.0 * PI).toFloat(),
-                animationSpec = infiniteRepeatable(tween(3200, easing = LinearEasing), RepeatMode.Restart),
-                label = "introWavePhase"
-            )
+            val waveTime = rememberContinuousTimeSec(active = true, seedFromWallClock = true)
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 AnimatedCounterText(
                     targetValue = report.totalMinutes,
@@ -583,7 +576,7 @@ private fun SlideUnpackIntro(report: PeriodReport) {
                     val gap = 3.dp.toPx()
                     val bw = ((size.width - gap * (count - 1)) / count).coerceAtLeast(2f)
                     val cy = size.height / 2f
-                    val p = wavePhase.value
+                    val p = waveTime.value * 1.9f
                     for (i in 0 until count) {
                         val env = sin((i.toFloat() / (count - 1)) * PI).toFloat()
                         val amp = (0.28f + 0.72f * abs(sin(p + i * 0.52f))) * env
@@ -649,13 +642,7 @@ private fun SlideUnpackIntro(report: PeriodReport) {
 @Composable
 private fun SlideFavoriteArtist(report: PeriodReport) {
     val top = report.topArtists.firstOrNull()
-    val infinite = rememberInfiniteTransition(label = "artistRing")
-    val ringAngle by infinite.animateFloat(
-        initialValue = 0f,
-        targetValue = 360f,
-        animationSpec = infiniteRepeatable(tween(7000, easing = LinearEasing)),
-        label = "ringRot"
-    )
+    val ringTime = rememberContinuousTimeSec(active = true, seedFromWallClock = true)
 
     Column(
         modifier = Modifier.fillMaxWidth(),
@@ -677,6 +664,7 @@ private fun SlideFavoriteArtist(report: PeriodReport) {
                     contentAlignment = Alignment.Center
                 ) {
                     Canvas(modifier = Modifier.fillMaxSize()) {
+                        val ringAngle = ringTime.value * 48f
                         val rotRad = (ringAngle * PI / 180.0).toFloat()
                         val innerR = size.minDimension * 0.39f
                         val maxBar = 14.dp.toPx()
@@ -1108,13 +1096,7 @@ private fun SlideMusicColorDna(report: PeriodReport) {
     val c1 = genres.getOrNull(1)?.let { Color(it.colorHex) } ?: YandexColors.WavePink
     val c2 = genres.getOrNull(2)?.let { Color(it.colorHex) } ?: YandexColors.Yellow
 
-    val infinite = rememberInfiniteTransition(label = "colorAura")
-    val phase by infinite.animateFloat(
-        initialValue = 0f,
-        targetValue = (2.0 * PI).toFloat(),
-        animationSpec = infiniteRepeatable(tween(4200, easing = LinearEasing), RepeatMode.Restart),
-        label = "auraPhase"
-    )
+    val auraTime = rememberContinuousTimeSec(active = true, seedFromWallClock = true)
 
     Column(
         modifier = Modifier.fillMaxWidth(),
@@ -1140,7 +1122,7 @@ private fun SlideMusicColorDna(report: PeriodReport) {
                 val h = size.height
                 val cy = h * 0.5f
                 val cx = w * 0.5f
-                val p = phase
+                val p = auraTime.value * 1.45f
 
                 // Central rotating dashed prism ring
                 drawCircle(
@@ -1184,8 +1166,8 @@ private fun SlideMusicColorDna(report: PeriodReport) {
                         color = wCol.copy(alpha = 0.88f),
                         style = Stroke(width = (2.6f - idx * 0.35f).dp.toPx(), cap = StrokeCap.Round)
                     )
-                    // Glowing node traveling along each wave
-                    val nt = ((p / (2.0 * PI).toFloat()) + idx * 0.33f) % 1f
+                    // Glowing node traveling along each wave (continuous wrap, zero jump)
+                    val nt = ((auraTime.value * 0.22f + idx * 0.33f) % 1f)
                     val nx = nt * w
                     val nEnv = sin(nt * PI).toFloat()
                     val ny = cy + sin(nt * freq * PI + p + offset).toFloat() * maxAmp * nEnv
@@ -1338,12 +1320,7 @@ private fun SlideBiorhythmFacts(report: PeriodReport) {
             val peakHour = remember(hourly) {
                 hourly.indices.maxByOrNull { hourly[it] } ?: 18
             }
-            val pulsePhase = rememberInfiniteTransition(label = "bioPeak").animateFloat(
-                initialValue = 0f,
-                targetValue = (2.0 * PI).toFloat(),
-                animationSpec = infiniteRepeatable(tween(2000, easing = LinearEasing), RepeatMode.Restart),
-                label = "bioPulse"
-            )
+            val bioTime = rememberContinuousTimeSec(active = true, seedFromWallClock = true)
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1426,7 +1403,7 @@ private fun SlideBiorhythmFacts(report: PeriodReport) {
 
                     // Pulsing beacon orb at peak hour
                     val pk = pts[peakHour.coerceIn(0, 23)]
-                    val pulse = 0.5f + 0.5f * sin(pulsePhase.value)
+                    val pulse = 0.5f + 0.5f * sin(bioTime.value * 3.1f)
                     drawCircle(YandexColors.Yellow.copy(alpha = 0.22f + pulse * 0.20f), radius = (10f + pulse * 4f).dp.toPx(), center = pk)
                     drawCircle(YandexColors.Yellow, radius = 4.5.dp.toPx(), center = pk)
                     drawCircle(Color.White, radius = 2.dp.toPx(), center = pk)
@@ -1500,12 +1477,7 @@ private fun SlideMusicPersona(report: PeriodReport) {
         }
 
         StaggeredReveal(delayMs = 80) {
-            val holoPhase = rememberInfiniteTransition(label = "vipPass").animateFloat(
-                initialValue = 0f,
-                targetValue = 1f,
-                animationSpec = infiniteRepeatable(tween(4200, easing = LinearEasing), RepeatMode.Restart),
-                label = "holoSweep"
-            )
+            val holoTime = rememberContinuousTimeSec(active = true, seedFromWallClock = true)
             // Holographic VIP Festival Backstage Pass
             Box(
                 modifier = Modifier
@@ -1520,9 +1492,10 @@ private fun SlideMusicPersona(report: PeriodReport) {
                         shape = RoundedCornerShape(26.dp)
                     )
             ) {
-                // Animated holographic foil diagonal shimmer sweep
+                // Animated holographic foil diagonal shimmer sweep (travels completely off-card before wrap)
                 Canvas(modifier = Modifier.matchParentSize()) {
-                    val x = (holoPhase.value * 1.6f - 0.3f) * size.width
+                    val sweep = (holoTime.value * 0.24f) % 1f
+                    val x = (-0.45f + sweep * 1.90f) * size.width
                     drawRect(
                         brush = Brush.linearGradient(
                             colors = listOf(Color.Transparent, accent.copy(alpha = 0.14f), Color.White.copy(alpha = 0.10f), Color.Transparent),
@@ -1573,7 +1546,7 @@ private fun SlideMusicPersona(report: PeriodReport) {
                         val baseH = floatArrayOf(0.32f, 0.56f, 0.88f, 0.62f, 1.0f, 0.72f, 0.90f, 0.50f, 0.34f)
                         val gap = 3.5.dp.toPx()
                         val barW = ((size.width - gap * (baseH.size - 1)) / baseH.size).coerceAtLeast(3f)
-                        val ph = holoPhase.value * (2.0 * PI).toFloat()
+                        val ph = holoTime.value * 2.2f
                         for (i in baseH.indices) {
                             val mod = 0.65f + 0.35f * abs(sin(ph + i * 0.7f))
                             val h = size.height * (baseH[i] * mod).coerceIn(0.20f, 1f)
@@ -2029,19 +2002,7 @@ private fun SpinningVinylArt(
     fallbackTitle: String,
     accentColor: Color
 ) {
-    val infinite = rememberInfiniteTransition(label = "vinylSpin")
-    val angle by infinite.animateFloat(
-        initialValue = 0f,
-        targetValue = 360f,
-        animationSpec = infiniteRepeatable(tween(8000, easing = LinearEasing)),
-        label = "vinylAngle"
-    )
-    val microVibe by infinite.animateFloat(
-        initialValue = -0.8f,
-        targetValue = 0.8f,
-        animationSpec = infiniteRepeatable(tween(900, easing = FastOutSlowInEasing), RepeatMode.Reverse),
-        label = "armVibe"
-    )
+    val spinTime = rememberContinuousTimeSec(active = true, seedFromWallClock = true)
 
     Box(
         modifier = Modifier
@@ -2055,7 +2016,7 @@ private fun SpinningVinylArt(
                 .align(Alignment.CenterEnd)
                 .padding(end = 10.dp)
                 .size(152.dp)
-                .graphicsLayer { rotationZ = angle }
+                .graphicsLayer { rotationZ = (spinTime.value * 45f) % 360f }
         ) {
             val r = size.minDimension / 2f
             drawCircle(Color(0xFF101016), radius = r)
@@ -2091,6 +2052,7 @@ private fun SpinningVinylArt(
                 .size(92.dp, 138.dp)
         ) {
             val pivot = Offset(size.width - 14.dp.toPx(), 16.dp.toPx())
+            val microVibe = sin(spinTime.value * 3.5f) * 0.8f
             val headX = size.width * 0.34f + microVibe
             val headY = size.height * 0.70f
             val bend = Offset(pivot.x - 10.dp.toPx(), size.height * 0.48f)

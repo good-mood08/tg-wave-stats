@@ -183,16 +183,7 @@ fun YandexMiniPlayerBar(
         formatTrackTime(liveNowPlaying.positionMs)
     }
 
-    val oscPhase = if (liveNowPlaying.isPlaying) {
-        rememberInfiniteTransition(label = "miniOsc").animateFloat(
-            initialValue = 0f,
-            targetValue = (2.0 * PI).toFloat(),
-            animationSpec = infiniteRepeatable(tween(3400, easing = LinearEasing), RepeatMode.Restart),
-            label = "oscPhase"
-        )
-    } else {
-        null
-    }
+    val oscTime = rememberContinuousTimeSec(active = liveNowPlaying.isPlaying)
 
     Column(
         modifier = modifier
@@ -204,12 +195,12 @@ fun YandexMiniPlayerBar(
             .clickable(onClick = onClick)
     ) {
         Box(modifier = Modifier.fillMaxWidth()) {
-            // Live scrolling dual-sine broadcast oscilloscope ribbon across background
+            // Live scrolling dual-sine broadcast oscilloscope ribbon across background (seamless clock)
             Canvas(modifier = Modifier.matchParentSize()) {
                 val w = size.width
                 val h = size.height
                 val midY = h * 0.56f
-                val phase = oscPhase?.value ?: 0.7f
+                val phase = oscTime.value * 1.85f
                 val ampBoost = if (liveNowPlaying.isPlaying) {
                     (0.75f + (beat?.kick ?: 0.25f) * 0.85f)
                 } else {
@@ -284,7 +275,7 @@ fun YandexMiniPlayerBar(
                                 .align(Alignment.BottomEnd)
                                 .size(12.dp)
                         ) {
-                            val pulse = (0.5f + 0.5f * sin((oscPhase?.value ?: 0f) * 2f)).coerceIn(0f, 1f)
+                            val pulse = (0.5f + 0.5f * sin(oscTime.value * 3.7f)).coerceIn(0f, 1f)
                             drawCircle(
                                 color = Color(0xFF0A0A0E),
                                 radius = size.minDimension * 0.5f

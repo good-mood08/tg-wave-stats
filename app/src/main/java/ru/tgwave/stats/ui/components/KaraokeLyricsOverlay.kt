@@ -169,166 +169,154 @@ fun KaraokeLyricsOverlay(
             .fillMaxSize()
             .background(Color(0xFF07070B))
     ) {
-        // Calm, steady blurred cover backdrop (no beat-driven brightness pulsing!)
-        if (!coverUrl.isNullOrBlank() || directBitmap != null) {
-            ArtworkImage(
-                imageUrl = coverUrl,
-                directBitmap = directBitmap,
-                fallbackTitle = artist,
-                cornerRadius = 0.dp,
-                onBitmapLoaded = { bmp ->
-                    coroutineScope.launch { rawColors = extractVibrantCoverColors(bmp) }
-                },
-                modifier = Modifier
-                    .fillMaxSize()
-                    .blur(62.dp)
-                    .alpha(0.32f)
-            )
-        }
-
-        // Intimate Live Concert Vocal Stage: swaying diagonal spotlight cones + drifting bokeh sparks + silk waves (zero vinyl, zero top flicker)
-        val bgWaveTransition = rememberInfiniteTransition(label = "karaokeStage")
-        val bgWavePhase = bgWaveTransition.animateFloat(
-            initialValue = 0f,
-            targetValue = (2.0 * PI).toFloat(),
-            animationSpec = infiniteRepeatable(
-                animation = tween(durationMillis = 14_000, easing = LinearEasing),
-                repeatMode = RepeatMode.Restart
-            ),
-            label = "wavePhase"
-        )
-        val ripplePhase = if (isPlaying) {
-            bgWaveTransition.animateFloat(
-                initialValue = 0f,
-                targetValue = 1f,
-                animationSpec = infiniteRepeatable(
-                    animation = tween(durationMillis = 2_400, easing = LinearEasing),
-                    repeatMode = RepeatMode.Restart
-                ),
-                label = "vocalRipple"
-            )
-        } else null
-        Canvas(modifier = Modifier.fillMaxSize()) {
-            val w = size.width
-            val h = size.height
-            val phase = bgWavePhase.value
-
-            drawRect(
-                brush = Brush.verticalGradient(
-                    colorStops = arrayOf(
-                        0.0f to Color(0xEB07070B),
-                        0.28f to secondaryColor.copy(alpha = 0.56f),
-                        0.72f to secondaryColor.copy(alpha = 0.74f),
-                        1.0f to Color(0xF806060A)
-                    )
-                )
-            )
-
-            // Dual softly swaying diagonal volumetric stage spotlight beams from upper corners
-            val swayL = sin(phase.toDouble()).toFloat() * w * 0.08f
-            val swayR = sin((phase + 1.8f).toDouble()).toFloat() * w * 0.08f
-            val beamLeft = Path().apply {
-                moveTo(w * 0.06f, -h * 0.04f)
-                lineTo(w * 0.24f, -h * 0.04f)
-                lineTo(w * 0.68f + swayL, h * 0.88f)
-                lineTo(w * 0.14f + swayL, h * 0.88f)
-                close()
-            }
-            val beamRight = Path().apply {
-                moveTo(w * 0.76f, -h * 0.04f)
-                lineTo(w * 0.94f, -h * 0.04f)
-                lineTo(w * 0.86f + swayR, h * 0.88f)
-                lineTo(w * 0.32f + swayR, h * 0.88f)
-                close()
-            }
-            drawPath(
-                path = beamLeft,
-                brush = Brush.verticalGradient(
-                    colors = listOf(Color.Transparent, primaryColor.copy(alpha = 0.11f), Color.Transparent),
-                    startY = h * 0.10f,
-                    endY = h * 0.88f
-                )
-            )
-            drawPath(
-                path = beamRight,
-                brush = Brush.verticalGradient(
-                    colors = listOf(Color.Transparent, YandexColors.Yellow.copy(alpha = 0.06f), Color.Transparent),
-                    startY = h * 0.12f,
-                    endY = h * 0.86f
-                )
-            )
-
-            // 12 gently rising bokeh sound-sparks in mid/lower stage
-            val sparkSeeds = floatArrayOf(
-                0.10f, 0.22f, 0.35f, 0.48f, 0.61f, 0.74f,
-                0.86f, 0.17f, 0.42f, 0.68f, 0.91f, 0.55f
-            )
-            val normPhase = (phase / (2.0 * PI).toFloat())
-            sparkSeeds.forEachIndexed { idx, xFrac ->
-                val rawY = ((idx * 0.19f + 0.34f) - normPhase * (0.45f + (idx % 3) * 0.18f))
-                val wrapped = ((rawY % 0.72f) + 0.72f) % 0.72f
-                val y = h * (0.26f + wrapped)
-                val x = w * xFrac + sin((phase * 1.3f + idx * 1.7f).toDouble()).toFloat() * 14.dp.toPx()
-                val fade = sin((wrapped / 0.72f * PI)).toFloat().coerceIn(0f, 1f)
-                val r = (2.5f + (idx % 4) * 1.8f).dp.toPx()
-                val sCol = if (idx % 3 == 0) YandexColors.Yellow else primaryColor
-                drawCircle(
-                    color = sCol.copy(alpha = fade * 0.24f),
-                    radius = r * 2.1f,
-                    center = Offset(x, y)
-                )
-                drawCircle(
-                    color = Color.White.copy(alpha = fade * 0.30f),
-                    radius = r * 0.55f,
-                    center = Offset(x, y)
+        // Frosted Matte Glass Stage Backdrop: BOTH cover AND soft color aurora clouds live inside blur(54.dp)
+        // so waves melt smoothly behind smoked acrylic glass (zero sharp strokes, zero cycle jumps, zero top flicker)
+        val stageTime = rememberContinuousTimeSec(active = true, seedFromWallClock = true)
+        val vocalTime = rememberContinuousTimeSec(active = isPlaying)
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .blur(54.dp)
+        ) {
+            if (!coverUrl.isNullOrBlank() || directBitmap != null) {
+                ArtworkImage(
+                    imageUrl = coverUrl,
+                    directBitmap = directBitmap,
+                    fallbackTitle = artist,
+                    cornerRadius = 0.dp,
+                    onBitmapLoaded = { bmp ->
+                        coroutineScope.launch { rawColors = extractVibrantCoverColors(bmp) }
+                    },
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .alpha(0.38f)
                 )
             }
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val w = size.width
+                val h = size.height
+                val t = stageTime.value * 0.42f
 
-            // 3 layered undulating silk aurora wave ribbons
-            val ribbonConfigs = listOf(
-                Triple(0.38f, 34f, primaryColor.copy(alpha = 0.16f)),
-                Triple(0.56f, 44f, secondaryColor.copy(alpha = 0.22f)),
-                Triple(0.76f, 28f, YandexColors.Yellow.copy(alpha = 0.08f))
-            )
-            ribbonConfigs.forEachIndexed { idx, (yFrac, ampDp, fillColor) ->
-                val yMid = h * yFrac
-                val amp = ampDp.dp.toPx()
-                val pShift = phase + idx * 1.65f
-                val s1 = sin(pShift.toDouble()).toFloat() * amp
-                val s2 = sin((pShift + 2.1f).toDouble()).toFloat() * amp
-                val s3 = sin((pShift + 4.0f).toDouble()).toFloat() * amp * 0.7f
-                val ridgePath = Path().apply {
-                    moveTo(-w * 0.05f, yMid + s1 * 0.5f)
-                    cubicTo(
-                        w * 0.30f, yMid - s2,
-                        w * 0.68f, yMid + s1,
-                        w * 1.05f, yMid + s3
-                    )
+                // Softly drifting diagonal stage washes (melted by outer blur)
+                val swayL = sin(t.toDouble()).toFloat() * w * 0.10f
+                val swayR = sin((t + 2.1f).toDouble()).toFloat() * w * 0.10f
+                val beamLeft = Path().apply {
+                    moveTo(w * 0.02f, -h * 0.04f)
+                    lineTo(w * 0.34f, -h * 0.04f)
+                    lineTo(w * 0.72f + swayL, h * 0.90f)
+                    lineTo(w * 0.10f + swayL, h * 0.90f)
+                    close()
                 }
-                val fillPath = Path().apply {
-                    addPath(ridgePath)
-                    lineTo(w * 1.05f, h)
-                    lineTo(-w * 0.05f, h)
+                val beamRight = Path().apply {
+                    moveTo(w * 0.68f, -h * 0.04f)
+                    lineTo(w * 0.98f, -h * 0.04f)
+                    lineTo(w * 0.88f + swayR, h * 0.90f)
+                    lineTo(w * 0.28f + swayR, h * 0.90f)
                     close()
                 }
                 drawPath(
-                    path = fillPath,
+                    path = beamLeft,
                     brush = Brush.verticalGradient(
-                        colors = listOf(fillColor, Color.Transparent),
-                        startY = yMid - amp,
-                        endY = minOf(h, yMid + h * 0.36f)
+                        colors = listOf(Color.Transparent, primaryColor.copy(alpha = 0.30f), Color.Transparent),
+                        startY = h * 0.10f,
+                        endY = h * 0.90f
                     )
                 )
                 drawPath(
-                    path = ridgePath,
-                    brush = Brush.horizontalGradient(
-                        listOf(
-                            Color.Transparent,
-                            (if (idx == 2) YandexColors.Yellow else primaryColor).copy(alpha = if (idx == 0) 0.26f else 0.18f),
-                            Color.Transparent
+                    path = beamRight,
+                    brush = Brush.verticalGradient(
+                        colors = listOf(Color.Transparent, YandexColors.Yellow.copy(alpha = 0.16f), Color.Transparent),
+                        startY = h * 0.14f,
+                        endY = h * 0.88f
+                    )
+                )
+
+                // Soft diffused color-aurora clouds (no sharp ridge strokes!)
+                val ribbonConfigs = listOf(
+                    Triple(0.38f, 48f, primaryColor.copy(alpha = 0.36f)),
+                    Triple(0.58f, 56f, secondaryColor.copy(alpha = 0.42f)),
+                    Triple(0.78f, 40f, YandexColors.Yellow.copy(alpha = 0.18f))
+                )
+                ribbonConfigs.forEachIndexed { idx, (yFrac, ampDp, fillColor) ->
+                    val yMid = h * yFrac
+                    val amp = ampDp.dp.toPx()
+                    val pShift = t + idx * 1.65f
+                    val s1 = sin(pShift.toDouble()).toFloat() * amp
+                    val s2 = sin((pShift + 2.1f).toDouble()).toFloat() * amp
+                    val s3 = sin((pShift + 4.0f).toDouble()).toFloat() * amp * 0.7f
+                    val ridgePath = Path().apply {
+                        moveTo(-w * 0.08f, yMid + s1 * 0.5f)
+                        cubicTo(
+                            w * 0.28f, yMid - s2,
+                            w * 0.68f, yMid + s1,
+                            w * 1.08f, yMid + s3
                         )
+                        lineTo(w * 1.08f, h)
+                        lineTo(-w * 0.08f, h)
+                        close()
+                    }
+                    drawPath(
+                        path = ridgePath,
+                        brush = Brush.verticalGradient(
+                            colors = listOf(fillColor, Color.Transparent),
+                            startY = yMid - amp,
+                            endY = minOf(h, yMid + h * 0.40f)
+                        )
+                    )
+                }
+            }
+        }
+
+        // Smoked frosted acrylic glass layer + subtle diagonal specular sheen + diffused motes + calm top scrim
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val w = size.width
+            val h = size.height
+            val t = stageTime.value * 0.38f
+
+            // Smoked frosted-glass tint flattening behind-glass colors
+            drawRect(
+                brush = Brush.verticalGradient(
+                    colorStops = arrayOf(
+                        0.0f to Color(0xDA07070C),
+                        0.26f to Color(0x9E0E0E17),
+                        0.72f to Color(0xAE0B0B13),
+                        1.0f to Color(0xEE06060A)
+                    )
+                )
+            )
+
+            // Diagonal frosted-glass reflection sheen
+            drawRect(
+                brush = Brush.linearGradient(
+                    colorStops = arrayOf(
+                        0.0f to Color.White.copy(alpha = 0.048f),
+                        0.32f to Color.White.copy(alpha = 0.012f),
+                        0.55f to Color.Transparent,
+                        1.0f to Color.White.copy(alpha = 0.022f)
                     ),
-                    style = Stroke(width = 1.3.dp.toPx(), cap = StrokeCap.Round)
+                    start = Offset.Zero,
+                    end = Offset(w, h)
+                )
+            )
+
+            // Soft micro-bokeh motes behind glass (continuous phase, zero reset)
+            val sparkSeeds = floatArrayOf(0.12f, 0.27f, 0.43f, 0.59f, 0.73f, 0.86f, 0.20f, 0.50f)
+            sparkSeeds.forEachIndexed { idx, xFrac ->
+                val speed = 0.045f + (idx % 3) * 0.018f
+                val wrapped = (((idx * 0.21f + 0.30f) - t * speed) % 0.72f + 0.72f) % 0.72f
+                val y = h * (0.24f + wrapped)
+                val x = w * xFrac + sin((t * 1.1f + idx * 1.7f).toDouble()).toFloat() * 14.dp.toPx()
+                val fade = sin((wrapped / 0.72f * PI)).toFloat().coerceIn(0f, 1f)
+                val r = (3.5f + (idx % 3) * 2.2f).dp.toPx()
+                val sCol = if (idx % 3 == 0) YandexColors.Yellow else primaryColor
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colors = listOf(sCol.copy(alpha = fade * 0.11f), Color.Transparent),
+                        center = Offset(x, y),
+                        radius = r * 2.4f
+                    ),
+                    radius = r * 2.4f,
+                    center = Offset(x, y)
                 )
             }
 
@@ -361,11 +349,11 @@ fun KaraokeLyricsOverlay(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                // Expanding acoustic vocal ripple rings around cover (distinct from vinyl!)
+                // Expanding acoustic vocal ripple rings around cover (seamless clock, distinct from vinyl!)
                 Box(modifier = Modifier.size(54.dp), contentAlignment = Alignment.Center) {
-                    if (isPlaying && ripplePhase != null) {
+                    if (isPlaying) {
                         Canvas(modifier = Modifier.fillMaxSize()) {
-                            val p0 = ripplePhase.value
+                            val p0 = (vocalTime.value * 0.42f) % 1f
                             val p1 = (p0 + 0.5f) % 1f
                             val baseR = 19.dp.toPx()
                             val maxExtra = 9.dp.toPx()

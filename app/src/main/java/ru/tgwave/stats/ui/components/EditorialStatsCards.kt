@@ -1,11 +1,14 @@
 package ru.tgwave.stats.ui.components
 
+import android.os.SystemClock
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -136,24 +139,56 @@ fun DrawScope.drawRadialEqualizerCrown(
     }
 }
 
+/**
+ * Seamless zero-recomposition frame-delta clock in seconds.
+ * - Never resets on loop wrap (wraps only at 10 hours).
+ * - Holds its exact position when paused (active == false) with zero CPU cost.
+ * - When seedFromWallClock == true, keeps phase continuous even across LazyColumn recycling.
+ */
+@Composable
+fun rememberContinuousTimeSec(
+    active: Boolean = true,
+    seedFromWallClock: Boolean = false
+): State<Float> {
+    val state = remember {
+        mutableFloatStateOf(
+            if (seedFromWallClock) (SystemClock.elapsedRealtime() % 3_600_000L) / 1000f else 0f
+        )
+    }
+    LaunchedEffect(active) {
+        if (!active) return@LaunchedEffect
+        var lastNs = withFrameNanos { it }
+        while (true) {
+            withFrameNanos { now ->
+                val dt = ((now - lastNs) / 1_000_000_000f).coerceIn(0f, 0.08f)
+                val next = state.floatValue + dt
+                state.floatValue = if (next >= 36_000f) next - 36_000f else next
+                lastNs = now
+            }
+        }
+    }
+    return state
+}
+
 @Composable
 fun rememberVinylSpinState(
     spinning: Boolean,
     durationMs: Int = 9500
 ): State<Float> {
-    if (!spinning) {
-        return remember { mutableFloatStateOf(0f) }
+    val angle = remember { mutableFloatStateOf(0f) }
+    val degPerSec = 360_000f / durationMs.coerceAtLeast(100)
+    LaunchedEffect(spinning, degPerSec) {
+        if (!spinning) return@LaunchedEffect
+        var lastNs = withFrameNanos { it }
+        while (true) {
+            withFrameNanos { now ->
+                val dt = ((now - lastNs) / 1_000_000_000f).coerceIn(0f, 0.08f)
+                angle.floatValue = (angle.floatValue + dt * degPerSec) % 360f
+                lastNs = now
+            }
+        }
     }
-    val infinite = rememberInfiniteTransition(label = "vinylSpin")
-    return infinite.animateFloat(
-        initialValue = 0f,
-        targetValue = 360f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = durationMs, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "vinylAngle"
-    )
+    return angle
 }
 
 fun DrawScope.drawGroovedVinylDisc(
@@ -791,13 +826,7 @@ fun RepeatAndDiscoveryRow(
                 .padding(13.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            val loopTransition = rememberInfiniteTransition(label = "repeatDiscovery")
-            val loopPhase = loopTransition.animateFloat(
-                initialValue = 0f,
-                targetValue = (2.0 * PI).toFloat(),
-                animationSpec = infiniteRepeatable(tween(2600, easing = LinearEasing), RepeatMode.Restart),
-                label = "loopPhase"
-            )
+            val loopTime = rememberContinuousTimeSec(active = true, seedFromWallClock = true)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -809,7 +838,7 @@ fun RepeatAndDiscoveryRow(
                     fontSize = 11.sp,
                     fontWeight = FontWeight.ExtraBold
                 )
-                // Animated Tape-Loop Infinity (∞) Glowing Comet
+                // Animated Tape-Loop Infinity (∞) Glowing Comet (continuous clock, zero reset)
                 Canvas(modifier = Modifier.width(34.dp).height(16.dp)) {
                     val cx = size.width / 2f
                     val cy = size.height / 2f
@@ -828,7 +857,7 @@ fun RepeatAndDiscoveryRow(
                         color = YandexColors.Yellow.copy(alpha = 0.25f),
                         style = Stroke(width = 1.6.dp.toPx(), cap = StrokeCap.Round)
                     )
-                    val p = loopPhase.value
+                    val p = loopTime.value * 2.3f
                     for (tail in 0..6) {
                         val tt = p - tail * 0.14f
                         val tx = cx + sin(tt) * rx
@@ -885,7 +914,7 @@ fun RepeatAndDiscoveryRow(
                 .padding(13.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            val sonarAngle = rememberVinylSpinState(spinning = true, durationMs = 3600)
+            val sparkleTime = rememberContinuousTimeSec(active = true, seedFromWallClock = true)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -897,24 +926,35 @@ fun RepeatAndDiscoveryRow(
                     fontSize = 11.sp,
                     fontWeight = FontWeight.ExtraBold
                 )
-                // Animated Discovery Radar Sonar Scope
+                // Clean editorial twin 4-point sparkle stars (✦) breathing smoothly
                 Canvas(modifier = Modifier.size(18.dp)) {
-                    val r = size.minDimension / 2f
-                    drawCircle(color = YandexColors.WaveEmerald.copy(alpha = 0.14f), radius = r)
-                    drawCircle(color = YandexColors.WaveEmerald.copy(alpha = 0.45f), radius = r, style = Stroke(width = 0.9.dp.toPx()))
-                    drawCircle(color = YandexColors.WaveEmerald.copy(alpha = 0.25f), radius = r * 0.55f, style = Stroke(width = 0.7.dp.toPx()))
-                    drawLine(YandexColors.WaveEmerald.copy(alpha = 0.22f), Offset(0f, center.y), Offset(size.width, center.y), 0.6.dp.toPx())
-                    drawLine(YandexColors.WaveEmerald.copy(alpha = 0.22f), Offset(center.x, 0f), Offset(center.x, size.height), 0.6.dp.toPx())
-                    val sweep = sonarAngle.value
-                    drawArc(
-                        color = YandexColors.WaveEmerald.copy(alpha = 0.55f),
-                        startAngle = sweep - 42f,
-                        sweepAngle = 42f,
-                        useCenter = true
+                    fun drawSparkle(cx: Float, cy: Float, r: Float, color: Color) {
+                        val waist = r * 0.24f
+                        val star = Path().apply {
+                            moveTo(cx, cy - r)
+                            quadraticTo(cx + waist, cy - waist, cx + r, cy)
+                            quadraticTo(cx + waist, cy + waist, cx, cy + r)
+                            quadraticTo(cx - waist, cy + waist, cx - r, cy)
+                            quadraticTo(cx - waist, cy - waist, cx, cy - r)
+                            close()
+                        }
+                        drawPath(path = star, color = color)
+                    }
+                    val t = sparkleTime.value
+                    val b1 = 0.72f + 0.28f * sin(t * 2.1f)
+                    val b2 = 0.65f + 0.35f * sin(t * 2.1f + 2.2f)
+                    drawSparkle(
+                        cx = size.width * 0.38f,
+                        cy = size.height * 0.56f,
+                        r = size.minDimension * 0.38f * (0.86f + 0.14f * b1),
+                        color = YandexColors.WaveEmerald.copy(alpha = 0.55f + 0.45f * b1)
                     )
-                    // 2 glowing discovery blips
-                    drawCircle(Color.White.copy(alpha = 0.9f), radius = 1.3.dp.toPx(), center = Offset(center.x + r * 0.45f, center.y - r * 0.30f))
-                    drawCircle(YandexColors.Yellow, radius = 1.1.dp.toPx(), center = Offset(center.x - r * 0.35f, center.y + r * 0.42f))
+                    drawSparkle(
+                        cx = size.width * 0.76f,
+                        cy = size.height * 0.26f,
+                        r = size.minDimension * 0.22f * (0.82f + 0.18f * b2),
+                        color = YandexColors.Yellow.copy(alpha = 0.48f + 0.48f * b2)
+                    )
                 }
             }
             val avatars = remember(topArtists) {
