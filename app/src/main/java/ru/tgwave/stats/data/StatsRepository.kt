@@ -211,7 +211,8 @@ class StatsRepository private constructor(context: Context) {
             title = effTitle,
             playedAtEpochMs = playedAtEpochMs,
             durationMs = durationMs,
-            startPositionMs = startPositionMs
+            startPositionMs = startPositionMs,
+            sourcePackage = sourcePackage
         )
         if (continuable != null) {
             val (existingId, prevListenedMs) = continuable

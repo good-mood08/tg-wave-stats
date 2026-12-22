@@ -216,14 +216,21 @@ object TrackLaunchHelper {
         title: String,
         pkg: String?
     ): String? {
-        val targeted = buildPlayFromSearchIntent(query, artist, title, pkg)
-        if (runCatching { context.startActivity(targeted) }.isSuccess) return null
         if (pkg != null) {
-            val generic = buildPlayFromSearchIntent(query, artist, title, null)
-            if (runCatching { context.startActivity(generic) }.isSuccess) return null
+            val targeted = buildPlayFromSearchIntent(query, artist, title, pkg)
+            if (runCatching { context.startActivity(targeted) }.isSuccess) return null
         }
         copyTrackQuery(context, artist, title)
-        return "Плеер не поддерживает прямой поиск — скопировано: $query"
+        val launchPkg = pkg ?: MediaSources.findInstalledPackageFor(context, MediaSourceGroup.LOCAL_AND_OTHER)
+        if (launchPkg != null) {
+            val launchIntent = context.packageManager.getLaunchIntentForPackage(launchPkg)?.apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            if (launchIntent != null && runCatching { context.startActivity(launchIntent) }.isSuccess) {
+                return "Открыт ${MediaSources.humanAppName(launchPkg)} — запрос скопирован в буфер"
+            }
+        }
+        return "Запрос скопирован в буфер: $query"
     }
 
     private fun buildPlayFromSearchIntent(

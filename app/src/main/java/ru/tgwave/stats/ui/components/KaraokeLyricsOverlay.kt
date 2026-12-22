@@ -99,6 +99,7 @@ import ru.tgwave.stats.ui.audio.BeatFrame
 import ru.tgwave.stats.ui.theme.YandexColors
 import java.net.URLEncoder
 import kotlin.math.PI
+import kotlin.math.cos
 import kotlin.math.sin
 
 @Composable
@@ -150,13 +151,17 @@ fun KaraokeLyricsOverlay(
             smoothPosMs = latestClock.first
             return@LaunchedEffect
         }
+        var lastEmitNs = 0L
         while (true) {
-            withFrameNanos {
-                val (pos, ts, spd) = latestClock
-                val maxDur = latestDurMs
-                val delta = if (ts > 0L) (SystemClock.elapsedRealtime() - ts).coerceIn(0L, 4000L) else 0L
-                val next = pos + (delta * spd).toLong()
-                smoothPosMs = if (maxDur > 0L) next.coerceIn(0L, maxDur) else next
+            withFrameNanos { nowNs ->
+                if (nowNs - lastEmitNs >= 33_000_000L) {
+                    lastEmitNs = nowNs
+                    val (pos, ts, spd) = latestClock
+                    val maxDur = latestDurMs
+                    val delta = if (ts > 0L) (SystemClock.elapsedRealtime() - ts).coerceIn(0L, 4000L) else 0L
+                    val next = pos + (delta * spd).toLong()
+                    smoothPosMs = if (maxDur > 0L) next.coerceIn(0L, maxDur) else next
+                }
             }
         }
     }
@@ -169,102 +174,57 @@ fun KaraokeLyricsOverlay(
             .fillMaxSize()
             .background(Color(0xFF07070B))
     ) {
-        // Frosted Matte Glass Stage Backdrop: BOTH cover AND soft color aurora clouds live inside blur(54.dp)
-        // so waves melt smoothly behind smoked acrylic glass (zero sharp strokes, zero cycle jumps, zero top flicker)
-        val stageTime = rememberContinuousTimeSec(active = true, seedFromWallClock = true)
-        val vocalTime = rememberContinuousTimeSec(active = isPlaying)
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .blur(54.dp)
-        ) {
-            if (!coverUrl.isNullOrBlank() || directBitmap != null) {
-                ArtworkImage(
-                    imageUrl = coverUrl,
-                    directBitmap = directBitmap,
-                    fallbackTitle = artist,
-                    cornerRadius = 0.dp,
-                    onBitmapLoaded = { bmp ->
-                        coroutineScope.launch { rawColors = extractVibrantCoverColors(bmp) }
-                    },
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .alpha(0.38f)
-                )
-            }
-            Canvas(modifier = Modifier.fillMaxSize()) {
-                val w = size.width
-                val h = size.height
-                val t = stageTime.value * 0.42f
+        // Static blurred artwork layer (Skia caches static blur — zero per-frame blur pass)
+        val stageTime = rememberContinuousTimeSec(active = true, seedFromWallClock = true, targetFps = 24)
+        val vocalTime = rememberContinuousTimeSec(active = isPlaying, targetFps = 24)
+        if (!coverUrl.isNullOrBlank() || directBitmap != null) {
+            ArtworkImage(
+                imageUrl = coverUrl,
+                directBitmap = directBitmap,
+                fallbackTitle = artist,
+                cornerRadius = 0.dp,
+                onBitmapLoaded = { bmp ->
+                    coroutineScope.launch { rawColors = extractVibrantCoverColors(bmp) }
+                },
+                modifier = Modifier
+                    .fillMaxSize()
+                    .blur(24.dp)
+                    .alpha(0.36f)
+            )
+        }
+        // Soft diffused aurora clouds drawn OUTSIDE blur using radial gradients (frosted glass feel, 0 blur cost)
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val w = size.width
+            val h = size.height
+            val t = stageTime.value * 0.42f
 
-                // Softly drifting diagonal stage washes (melted by outer blur)
-                val swayL = sin(t.toDouble()).toFloat() * w * 0.10f
-                val swayR = sin((t + 2.1f).toDouble()).toFloat() * w * 0.10f
-                val beamLeft = Path().apply {
-                    moveTo(w * 0.02f, -h * 0.04f)
-                    lineTo(w * 0.34f, -h * 0.04f)
-                    lineTo(w * 0.72f + swayL, h * 0.90f)
-                    lineTo(w * 0.10f + swayL, h * 0.90f)
-                    close()
-                }
-                val beamRight = Path().apply {
-                    moveTo(w * 0.68f, -h * 0.04f)
-                    lineTo(w * 0.98f, -h * 0.04f)
-                    lineTo(w * 0.88f + swayR, h * 0.90f)
-                    lineTo(w * 0.28f + swayR, h * 0.90f)
-                    close()
-                }
-                drawPath(
-                    path = beamLeft,
-                    brush = Brush.verticalGradient(
-                        colors = listOf(Color.Transparent, primaryColor.copy(alpha = 0.30f), Color.Transparent),
-                        startY = h * 0.10f,
-                        endY = h * 0.90f
-                    )
+            val c1x = w * (0.28f + 0.16f * sin(t.toDouble()).toFloat())
+            val c1y = h * (0.30f + 0.08f * cos((t * 0.7f).toDouble()).toFloat())
+            drawRect(
+                brush = Brush.radialGradient(
+                    colors = listOf(primaryColor.copy(alpha = 0.34f), Color.Transparent),
+                    center = Offset(c1x, c1y),
+                    radius = w * 0.85f
                 )
-                drawPath(
-                    path = beamRight,
-                    brush = Brush.verticalGradient(
-                        colors = listOf(Color.Transparent, YandexColors.Yellow.copy(alpha = 0.16f), Color.Transparent),
-                        startY = h * 0.14f,
-                        endY = h * 0.88f
-                    )
+            )
+            val c2x = w * (0.74f - 0.16f * sin((t + 2.1f).toDouble()).toFloat())
+            val c2y = h * (0.58f + 0.10f * sin((t * 0.8f).toDouble()).toFloat())
+            drawRect(
+                brush = Brush.radialGradient(
+                    colors = listOf(secondaryColor.copy(alpha = 0.36f), Color.Transparent),
+                    center = Offset(c2x, c2y),
+                    radius = w * 0.90f
                 )
-
-                // Soft diffused color-aurora clouds (no sharp ridge strokes!)
-                val ribbonConfigs = listOf(
-                    Triple(0.38f, 48f, primaryColor.copy(alpha = 0.36f)),
-                    Triple(0.58f, 56f, secondaryColor.copy(alpha = 0.42f)),
-                    Triple(0.78f, 40f, YandexColors.Yellow.copy(alpha = 0.18f))
+            )
+            val c3x = w * (0.48f + 0.18f * cos((t * 0.6f).toDouble()).toFloat())
+            val c3y = h * (0.82f + 0.06f * sin((t + 1.2f).toDouble()).toFloat())
+            drawRect(
+                brush = Brush.radialGradient(
+                    colors = listOf(YandexColors.Yellow.copy(alpha = 0.15f), Color.Transparent),
+                    center = Offset(c3x, c3y),
+                    radius = w * 0.75f
                 )
-                ribbonConfigs.forEachIndexed { idx, (yFrac, ampDp, fillColor) ->
-                    val yMid = h * yFrac
-                    val amp = ampDp.dp.toPx()
-                    val pShift = t + idx * 1.65f
-                    val s1 = sin(pShift.toDouble()).toFloat() * amp
-                    val s2 = sin((pShift + 2.1f).toDouble()).toFloat() * amp
-                    val s3 = sin((pShift + 4.0f).toDouble()).toFloat() * amp * 0.7f
-                    val ridgePath = Path().apply {
-                        moveTo(-w * 0.08f, yMid + s1 * 0.5f)
-                        cubicTo(
-                            w * 0.28f, yMid - s2,
-                            w * 0.68f, yMid + s1,
-                            w * 1.08f, yMid + s3
-                        )
-                        lineTo(w * 1.08f, h)
-                        lineTo(-w * 0.08f, h)
-                        close()
-                    }
-                    drawPath(
-                        path = ridgePath,
-                        brush = Brush.verticalGradient(
-                            colors = listOf(fillColor, Color.Transparent),
-                            startY = yMid - amp,
-                            endY = minOf(h, yMid + h * 0.40f)
-                        )
-                    )
-                }
-            }
+            )
         }
 
         // Smoked frosted acrylic glass layer + subtle diagonal specular sheen + diffused motes + calm top scrim

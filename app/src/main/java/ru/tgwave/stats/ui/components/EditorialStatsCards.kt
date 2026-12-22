@@ -33,9 +33,16 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.State
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -148,22 +155,43 @@ fun DrawScope.drawRadialEqualizerCrown(
 @Composable
 fun rememberContinuousTimeSec(
     active: Boolean = true,
-    seedFromWallClock: Boolean = false
+    seedFromWallClock: Boolean = false,
+    targetFps: Int = 24
 ): State<Float> {
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var isStarted by remember(lifecycleOwner) {
+        mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))
+    }
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_START, Lifecycle.Event.ON_RESUME -> isStarted = true
+                Lifecycle.Event.ON_STOP, Lifecycle.Event.ON_DESTROY -> isStarted = false
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
     val state = remember {
         mutableFloatStateOf(
             if (seedFromWallClock) (SystemClock.elapsedRealtime() % 3_600_000L) / 1000f else 0f
         )
     }
-    LaunchedEffect(active) {
-        if (!active) return@LaunchedEffect
+    val minIntervalNs = 1_000_000_000L / targetFps.coerceIn(1, 60)
+    LaunchedEffect(active, isStarted, minIntervalNs) {
+        if (!active || !isStarted) return@LaunchedEffect
         var lastNs = withFrameNanos { it }
         while (true) {
             withFrameNanos { now ->
-                val dt = ((now - lastNs) / 1_000_000_000f).coerceIn(0f, 0.08f)
-                val next = state.floatValue + dt
-                state.floatValue = if (next >= 36_000f) next - 36_000f else next
-                lastNs = now
+                val elapsedNs = now - lastNs
+                if (elapsedNs >= minIntervalNs) {
+                    val dt = (elapsedNs / 1_000_000_000f).coerceIn(0f, 0.12f)
+                    val next = state.floatValue + dt
+                    state.floatValue = if (next >= 36_000f) next - 36_000f else next
+                    lastNs = now
+                }
             }
         }
     }
@@ -173,18 +201,39 @@ fun rememberContinuousTimeSec(
 @Composable
 fun rememberVinylSpinState(
     spinning: Boolean,
-    durationMs: Int = 9500
+    durationMs: Int = 9500,
+    targetFps: Int = 24
 ): State<Float> {
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var isStarted by remember(lifecycleOwner) {
+        mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))
+    }
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_START, Lifecycle.Event.ON_RESUME -> isStarted = true
+                Lifecycle.Event.ON_STOP, Lifecycle.Event.ON_DESTROY -> isStarted = false
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
     val angle = remember { mutableFloatStateOf(0f) }
     val degPerSec = 360_000f / durationMs.coerceAtLeast(100)
-    LaunchedEffect(spinning, degPerSec) {
-        if (!spinning) return@LaunchedEffect
+    val minIntervalNs = 1_000_000_000L / targetFps.coerceIn(1, 60)
+    LaunchedEffect(spinning, isStarted, degPerSec, minIntervalNs) {
+        if (!spinning || !isStarted) return@LaunchedEffect
         var lastNs = withFrameNanos { it }
         while (true) {
             withFrameNanos { now ->
-                val dt = ((now - lastNs) / 1_000_000_000f).coerceIn(0f, 0.08f)
-                angle.floatValue = (angle.floatValue + dt * degPerSec) % 360f
-                lastNs = now
+                val elapsedNs = now - lastNs
+                if (elapsedNs >= minIntervalNs) {
+                    val dt = (elapsedNs / 1_000_000_000f).coerceIn(0f, 0.12f)
+                    angle.floatValue = (angle.floatValue + dt * degPerSec) % 360f
+                    lastNs = now
+                }
             }
         }
     }
@@ -826,7 +875,7 @@ fun RepeatAndDiscoveryRow(
                 .padding(13.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            val loopTime = rememberContinuousTimeSec(active = true, seedFromWallClock = true)
+            val loopTime = rememberContinuousTimeSec(active = true, seedFromWallClock = true, targetFps = 20)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -914,7 +963,7 @@ fun RepeatAndDiscoveryRow(
                 .padding(13.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            val sparkleTime = rememberContinuousTimeSec(active = true, seedFromWallClock = true)
+            val sparkleTime = rememberContinuousTimeSec(active = true, seedFromWallClock = true, targetFps = 20)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,

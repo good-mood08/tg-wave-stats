@@ -625,10 +625,13 @@ fun rememberLiveBeatFrame(
 
         var clockPhase = 0f
         var lastFrameNs = withFrameNanos { it }
+        var lastEmitNs = 0L
 
         while (true) {
             withFrameNanos { nowNs ->
-                val dt = ((nowNs - lastFrameNs) / 1_000_000_000f).coerceIn(0.004f, 0.05f)
+                if (nowNs - lastEmitNs < 40_000_000L) return@withFrameNanos
+                lastEmitNs = nowNs
+                val dt = ((nowNs - lastFrameNs) / 1_000_000_000f).coerceIn(0.004f, 0.08f)
                 lastFrameNs = nowNs
                 val nowMs = SystemClock.elapsedRealtime()
 

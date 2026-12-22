@@ -137,7 +137,7 @@ object MediaSources {
     )
 
     private val ytBlacklistRegex = Regex(
-        "(?i)(подкаст|обзор|интервью|прохождение|реакци[яи]|разбор|стрим|урок|гайд|новости|трейлер|влог|выпуск|репортаж|серия|подборка\\s+приколов|приколы|podcast|interview|tutorial|review|gameplay|walkthrough|reaction|trailer|vlog|unboxing|stream|livestream|live\\s+stream|#shorts|\\bshorts\\b|how\\s+to|lesson|lecture|full\\s+album|full\\s+movie|audiobook|аудиокнига|asmr|асмр)"
+        "(?i)(подкаст|обзор|интервью|прохождение|реакци[яи]|разбор|стрим|урок|гайд|новости|трейлер|влог|выпуск|репортаж|серия|подборка\\s+приколов|приколы|выживание|челлендж|challenge|эксперимент|сравнение|распаковка|как\\s+сделать|почему\\s|сколько\\s+стоит|эпизод|сезон|летсплей|мемы|стендап|standup|шоу\\s|тикток|tiktok|podcast|interview|tutorial|review|gameplay|walkthrough|reaction|trailer|vlog|unboxing|stream|livestream|live\\s+stream|#shorts|\\bshorts\\b|how\\s+to|lesson|lecture|full\\s+album|full\\s+movie|audiobook|аудиокнига|asmr|асмр)"
     )
 
     private val ytMusicIndicatorRegex = Regex(
@@ -227,9 +227,9 @@ object MediaSources {
         val aRaw = rawArtist?.trim().orEmpty()
         if (tRaw.isBlank()) return YouTubeFilterVerdict.Reject("пустое название")
 
-        // Stage 1: duration gate (50s .. 12min) when duration is known
-        if (durationMs > 0L && durationMs !in 50_000L..720_000L) {
-            return YouTubeFilterVerdict.Reject("длительность вне 50с–12м")
+        // Stage 1: strict duration gate (1m .. 9m), reject unknown duration
+        if (durationMs <= 0L || durationMs !in 60_000L..540_000L) {
+            return YouTubeFilterVerdict.Reject("длительность вне 1–9 мин")
         }
 
         // Blacklist non-music content (podcasts, reviews, tutorials, shorts, streams)
@@ -265,7 +265,7 @@ object MediaSources {
 
         if (cleanTitle.isBlank()) return YouTubeFilterVerdict.Reject("пустое очищенное название")
 
-        return if (isTopicChannel || isVevoChannel || hasSeparator || hasMusicTag) {
+        return if (isTopicChannel || isVevoChannel) {
             YouTubeFilterVerdict.AcceptDirect(cleanTitle = cleanTitle, cleanArtist = cleanArtist)
         } else {
             YouTubeFilterVerdict.NeedsCatalogCheck(cleanTitle = cleanTitle, cleanArtist = cleanArtist)

@@ -217,18 +217,26 @@ class StatsDatabaseHelper(context: Context) : SQLiteOpenHelper(
         title: String,
         playedAtEpochMs: Long,
         durationMs: Long,
-        startPositionMs: Long
+        startPositionMs: Long,
+        sourcePackage: String? = null
     ): Pair<Long, Long>? {
+        val pkgClause = if (!sourcePackage.isNullOrBlank()) "AND source_package = ?" else ""
         val sql = """
             SELECT id, played_at, listened_ms, duration_ms
             FROM $TABLE_EVENTS
             WHERE is_demo = 0
               AND LOWER(primary_artist) = LOWER(?)
               AND LOWER(title) = LOWER(?)
+              $pkgClause
             ORDER BY played_at DESC
             LIMIT 1
         """.trimIndent()
-        readableDatabase.rawQuery(sql, arrayOf(primaryArtist, title)).use { cursor ->
+        val args = if (!sourcePackage.isNullOrBlank()) {
+            arrayOf(primaryArtist, title, sourcePackage)
+        } else {
+            arrayOf(primaryArtist, title)
+        }
+        readableDatabase.rawQuery(sql, args).use { cursor ->
             if (!cursor.moveToFirst()) return null
             val id = cursor.getLong(0)
             val prevPlayedAt = cursor.getLong(1)
@@ -239,10 +247,10 @@ class StatsDatabaseHelper(context: Context) : SQLiteOpenHelper(
             val gapMs = playedAtEpochMs - prevEndMs
             val effectiveDur = maxOf(durationMs, prevDurationMs, 30_000L)
 
-            val isMidTrackResume = startPositionMs > 4_000L &&
-                gapMs in -30_000L..120_000L &&
+            val isMidTrackResume = startPositionMs >= 6_000L &&
+                gapMs in -30_000L..43_200_000L &&
                 prevListenedMs < (effectiveDur * 0.92).toLong()
-            val isIncompleteFragmentResume = gapMs in -30_000L..60_000L &&
+            val isIncompleteFragmentResume = gapMs in -30_000L..120_000L &&
                 prevListenedMs < (effectiveDur * 0.70).toLong()
 
             return if (isMidTrackResume || isIncompleteFragmentResume) {

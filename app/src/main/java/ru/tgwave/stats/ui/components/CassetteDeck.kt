@@ -22,13 +22,18 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -74,18 +79,37 @@ fun CassetteDeckView(
     var rightAngleDeg by remember { mutableFloatStateOf(0f) }
     val latestProgress by rememberUpdatedState(progress)
 
-    LaunchedEffect(isPlaying) {
-        if (!isPlaying) return@LaunchedEffect
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var isStarted by remember(lifecycleOwner) {
+        mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))
+    }
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_START, Lifecycle.Event.ON_RESUME -> isStarted = true
+                Lifecycle.Event.ON_STOP, Lifecycle.Event.ON_DESTROY -> isStarted = false
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    LaunchedEffect(isPlaying, isStarted) {
+        if (!isPlaying || !isStarted) return@LaunchedEffect
         var lastNs = withFrameNanos { it }
         while (true) {
             withFrameNanos { now ->
-                val dt = ((now - lastNs) / 1_000_000_000f).coerceIn(0f, 0.08f)
-                val p = latestProgress.coerceIn(0f, 1f)
-                val leftSpeed = 58f + p * 44f
-                val rightSpeed = 102f - p * 44f
-                leftAngleDeg = (leftAngleDeg + dt * leftSpeed) % 360f
-                rightAngleDeg = (rightAngleDeg + dt * rightSpeed) % 360f
-                lastNs = now
+                val elapsedNs = now - lastNs
+                if (elapsedNs >= 33_000_000L) {
+                    val dt = (elapsedNs / 1_000_000_000f).coerceIn(0f, 0.12f)
+                    val p = latestProgress.coerceIn(0f, 1f)
+                    val leftSpeed = 58f + p * 44f
+                    val rightSpeed = 102f - p * 44f
+                    leftAngleDeg = (leftAngleDeg + dt * leftSpeed) % 360f
+                    rightAngleDeg = (rightAngleDeg + dt * rightSpeed) % 360f
+                    lastNs = now
+                }
             }
         }
     }

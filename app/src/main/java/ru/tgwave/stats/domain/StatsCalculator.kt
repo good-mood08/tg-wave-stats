@@ -1037,10 +1037,10 @@ object StatsCalculator {
 
     private fun computeFunComparison(totalMinutes: Int): String {
         return when {
-            totalMinutes <= 0 -> "Включай первый трек в Telegram — отсчёт пойдёт автоматически"
+            totalMinutes <= 0 -> "Включай первый трек в выбранном плеере — отсчёт пойдёт автоматически"
             totalMinutes < 90 -> "Как полноценный музыкальный альбом от начала до конца"
             totalMinutes < 240 -> "Как перелёт из Москвы в Санкт-Петербург и обратно в наушниках"
-            totalMinutes < 600 -> "Как целый сезон любимого сериала, только из треков в ТГ"
+            totalMinutes < 600 -> "Как целый сезон любимого сериала, только из твоих треков"
             totalMinutes < 1500 -> "Как ночной поезд Москва — Казань под собственный саундтрек"
             else -> "Более ${totalMinutes / 60} часов чистого звука — настоящий меломанский марафон!"
         }
@@ -1057,8 +1057,8 @@ object StatsCalculator {
         if (totalPlays == 0) {
             return MusicPersona(
                 title = "На старте волны",
-                subtitle = "Ждём первые треки из Telegram",
-                description = "Включи пару песен в любом чате или канале — мы сразу соберём профиль твоих вкусов.",
+                subtitle = "Ждём первые треки",
+                description = "Включи пару песен в выбранном плеере — мы сразу соберём профиль твоих вкусов.",
                 badgeTag = "LIVE",
                 accentHex = 0xFFFFCC00L
             )
@@ -1107,7 +1107,7 @@ object StatsCalculator {
             else -> MusicPersona(
                 title = "На своей волне",
                 subtitle = "Идеальный баланс жанров и настроения",
-                description = "Твоя волна уверенно держит курс через $topGenre и проверенные треки из Telegram.",
+                description = "Твоя волна уверенно держит курс через $topGenre и любимые треки.",
                 badgeTag = "MY WAVE",
                 accentHex = 0xFFFFCC00L
             )

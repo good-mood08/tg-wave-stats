@@ -62,27 +62,30 @@ fun AnimatedEqualizerBars(
     color: Color,
     modifier: Modifier = Modifier
 ) {
-    val infinite = rememberInfiniteTransition(label = "eq")
-    val b1 by infinite.animateFloat(
-        initialValue = 0.35f,
-        targetValue = 1.0f,
-        animationSpec = infiniteRepeatable(tween(420), RepeatMode.Reverse),
-        label = "b1"
-    )
-    val b2 by infinite.animateFloat(
-        initialValue = 0.95f,
-        targetValue = 0.30f,
-        animationSpec = infiniteRepeatable(tween(340), RepeatMode.Reverse),
-        label = "b2"
-    )
-    val b3 by infinite.animateFloat(
-        initialValue = 0.45f,
-        targetValue = 0.90f,
-        animationSpec = infiniteRepeatable(tween(500), RepeatMode.Reverse),
-        label = "b3"
-    )
-
-    val heights = if (isPlaying) listOf(b1, b2, b3) else listOf(0.45f, 0.85f, 0.55f)
+    val heights = if (!isPlaying) {
+        listOf(0.45f, 0.85f, 0.55f)
+    } else {
+        val infinite = rememberInfiniteTransition(label = "eq")
+        val b1 by infinite.animateFloat(
+            initialValue = 0.35f,
+            targetValue = 1.0f,
+            animationSpec = infiniteRepeatable(tween(420), RepeatMode.Reverse),
+            label = "b1"
+        )
+        val b2 by infinite.animateFloat(
+            initialValue = 0.95f,
+            targetValue = 0.30f,
+            animationSpec = infiniteRepeatable(tween(340), RepeatMode.Reverse),
+            label = "b2"
+        )
+        val b3 by infinite.animateFloat(
+            initialValue = 0.45f,
+            targetValue = 0.90f,
+            animationSpec = infiniteRepeatable(tween(500), RepeatMode.Reverse),
+            label = "b3"
+        )
+        listOf(b1, b2, b3)
+    }
     Row(
         modifier = modifier.height(16.dp),
         horizontalArrangement = Arrangement.spacedBy(2.5.dp),

@@ -496,7 +496,7 @@ class TelegramMediaListenerService : NotificationListenerService() {
             val ov = repository.findTrackOverride(cleaned.primaryArtist, cleaned.title)
                 ?: repository.findTrackOverride(cleaned.artistsDisplay, cleaned.title)
             val bitmap = if (isUiObserving) extractBitmap(metadata) else null
-            val savedCoverUri = if (bitmap != null) saveCoverLocally(sessionKey, bitmap) else null
+            val savedCoverUri: String? = null
 
             val tracked = TrackedPlayback(
                 sessionKey = sessionKey,
@@ -528,6 +528,14 @@ class TelegramMediaListenerService : NotificationListenerService() {
                 baseListenedMs = 0L
             )
             currentPlayback = tracked
+            if (bitmap != null) {
+                serviceScope.launch(Dispatchers.IO) {
+                    val uri = saveCoverLocally(sessionKey, bitmap)
+                    if (uri != null && currentPlayback === tracked) {
+                        tracked.localCoverUri = uri
+                    }
+                }
+            }
             if (isUiObserving || tracked.requiresCatalogVerification) {
                 triggerPreviewEnrichIfNeeded(tracked)
             }
@@ -555,11 +563,18 @@ class TelegramMediaListenerService : NotificationListenerService() {
         }
         existing.playbackSpeed = speed
         existing.lastKnownPositionMs = computeCurrentPositionMs(existing, playbackState)
-        if (existing.coverBitmap == null) {
+        if (isUiObserving && existing.coverBitmap == null &&
+            (!existing.requiresCatalogVerification || existing.catalogVerified)
+        ) {
             val bmp = extractBitmap(metadata)
             if (bmp != null) {
                 existing.coverBitmap = bmp
-                existing.localCoverUri = saveCoverLocally(sessionKey, bmp)
+                serviceScope.launch(Dispatchers.IO) {
+                    val uri = saveCoverLocally(sessionKey, bmp)
+                    if (uri != null && currentPlayback === existing) {
+                        existing.localCoverUri = uri
+                    }
+                }
             }
         }
         updateTickerAndPublish()
@@ -584,7 +599,26 @@ class TelegramMediaListenerService : NotificationListenerService() {
                 if (preview.bpm != null) {
                     tracked.bpm = preview.bpm
                 }
-                if (preview.isVerified) {
+                if (tracked.requiresCatalogVerification) {
+                    val confirmed = preview.isVerified &&
+                        !preview.canonicalArtist.isNullOrBlank() &&
+                        !preview.canonicalTitle.isNullOrBlank() &&
+                        !preview.coverUrl.isNullOrBlank()
+                    if (!confirmed) {
+                        logDiagnostic(
+                            "yt_unver_${tracked.sessionKey}",
+                            "YouTube отсеян (не найден в музыкальных каталогах): '${tracked.artistsDisplay} — ${tracked.title}'"
+                        )
+                        currentPlayback = null
+                        commitJob?.cancel()
+                        commitJob = null
+                        uiTickerJob?.cancel()
+                        uiTickerJob = null
+                        repository.updateLiveNowPlaying(null)
+                        return@launch
+                    }
+                    tracked.catalogVerified = true
+                } else if (preview.isVerified) {
                     tracked.catalogVerified = true
                 }
                 val resolvedArtist = preview.canonicalArtist
@@ -613,6 +647,13 @@ class TelegramMediaListenerService : NotificationListenerService() {
         if (tracked == null) {
             commitJob?.cancel()
             commitJob = null
+            uiTickerJob?.cancel()
+            uiTickerJob = null
+            repository.updateLiveNowPlaying(null)
+            return
+        }
+
+        if (tracked.requiresCatalogVerification && !tracked.catalogVerified) {
             uiTickerJob?.cancel()
             uiTickerJob = null
             repository.updateLiveNowPlaying(null)
@@ -745,6 +786,8 @@ class TelegramMediaListenerService : NotificationListenerService() {
                 }
             }
             val finalDuration = if (tracked.durationMs > 0L) tracked.durationMs else sessionListened
+            val inferredStartPosMs = (computeCurrentPositionMs(tracked) - sessionListened).coerceAtLeast(0L)
+            val effectiveStartPosMs = maxOf(tracked.initialPositionMs, inferredStartPosMs)
             val (id, mergedBaseMs) = repository.recordOrContinuePlay(
                 title = tracked.title,
                 primaryArtist = tracked.primaryArtist,
@@ -754,7 +797,7 @@ class TelegramMediaListenerService : NotificationListenerService() {
                 playedAtEpochMs = tracked.startedAtEpochMs,
                 sourcePackage = tracked.packageName,
                 localCoverUri = tracked.localCoverUri,
-                startPositionMs = tracked.initialPositionMs,
+                startPositionMs = effectiveStartPosMs,
                 enrichedCoverUrl = tracked.remoteCoverUrl,
                 enrichedArtistImageUrl = tracked.remoteArtistImageUrl,
                 enrichedGenre = tracked.genre,
@@ -814,6 +857,10 @@ class TelegramMediaListenerService : NotificationListenerService() {
     }
 
     private fun publishLive(tracked: TrackedPlayback) {
+        if (tracked.requiresCatalogVerification && !tracked.catalogVerified) {
+            repository.updateLiveNowPlaying(null)
+            return
+        }
         val nowElapsed = SystemClock.elapsedRealtime()
         val pos = computeCurrentPositionMs(tracked)
         repository.updateLiveNowPlaying(

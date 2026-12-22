@@ -48,7 +48,9 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -95,6 +97,7 @@ import kotlin.math.sin
 
 private const val TOTAL_SLIDES = 8
 private const val SLIDE_DURATION_MS = 6500L
+private val LocalStoryPaused = compositionLocalOf { false }
 
 @Composable
 fun WrappedStoriesOverlay(
@@ -247,32 +250,34 @@ fun WrappedStoriesOverlay(
                     .fillMaxWidth(),
                 contentAlignment = Alignment.Center
             ) {
-                AnimatedContent(
-                    targetState = currentSlide,
-                    transitionSpec = {
-                        fadeIn(tween(260)) togetherWith fadeOut(tween(180))
-                    },
-                    label = "yandexWrappedSlide"
-                ) { slide ->
-                    if (slide < TOTAL_SLIDES - 1) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .verticalScroll(rememberScrollState()),
-                            verticalArrangement = Arrangement.Center
-                        ) {
-                            when (slide) {
-                                0 -> SlideUnpackIntro(report)
-                                1 -> SlideFavoriteArtist(report)
-                                2 -> SlideOnRepeatTrack(report)
-                                3 -> SlideTopFiveInteractive(report)
-                                4 -> SlideMusicColorDna(report)
-                                5 -> SlideBiorhythmFacts(report)
-                                else -> SlideMusicPersona(report)
+                CompositionLocalProvider(LocalStoryPaused provides effectivePaused) {
+                    AnimatedContent(
+                        targetState = currentSlide,
+                        transitionSpec = {
+                            fadeIn(tween(260)) togetherWith fadeOut(tween(180))
+                        },
+                        label = "yandexWrappedSlide"
+                    ) { slide ->
+                        if (slide < TOTAL_SLIDES - 1) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .verticalScroll(rememberScrollState()),
+                                verticalArrangement = Arrangement.Center
+                            ) {
+                                when (slide) {
+                                    0 -> SlideUnpackIntro(report)
+                                    1 -> SlideFavoriteArtist(report)
+                                    2 -> SlideOnRepeatTrack(report)
+                                    3 -> SlideTopFiveInteractive(report)
+                                    4 -> SlideMusicColorDna(report)
+                                    5 -> SlideBiorhythmFacts(report)
+                                    else -> SlideMusicPersona(report)
+                                }
                             }
+                        } else {
+                            SlideCollectiblePoster(report, onShareReport)
                         }
-                    } else {
-                        SlideCollectiblePoster(report, onShareReport)
                     }
                 }
             }
@@ -326,7 +331,7 @@ private fun WrappedFluidBackground(
         else -> "ПОСТЕР"
     }
 
-    val bgTime = rememberContinuousTimeSec(active = !paused, seedFromWallClock = true)
+    val bgTime = rememberContinuousTimeSec(active = !paused, seedFromWallClock = true, targetFps = 24)
 
     Box(modifier = Modifier.fillMaxSize()) {
         AnimatedContent(
@@ -341,7 +346,7 @@ private fun WrappedFluidBackground(
                     cornerRadius = 0.dp,
                     modifier = Modifier
                         .fillMaxSize()
-                        .blur(36.dp)
+                        .blur(20.dp)
                         .alpha(0.30f)
                 )
             } else {
@@ -562,7 +567,7 @@ private fun SlideUnpackIntro(report: PeriodReport) {
         }
 
         StaggeredReveal(delayMs = 140) {
-            val waveTime = rememberContinuousTimeSec(active = true, seedFromWallClock = true)
+            val waveTime = rememberContinuousTimeSec(active = !LocalStoryPaused.current, seedFromWallClock = true, targetFps = 24)
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 AnimatedCounterText(
                     targetValue = report.totalMinutes,
@@ -653,7 +658,7 @@ private fun SlideUnpackIntro(report: PeriodReport) {
 @Composable
 private fun SlideFavoriteArtist(report: PeriodReport) {
     val top = report.topArtists.firstOrNull()
-    val ringTime = rememberContinuousTimeSec(active = true, seedFromWallClock = true)
+    val ringTime = rememberContinuousTimeSec(active = !LocalStoryPaused.current, seedFromWallClock = true, targetFps = 24)
 
     Column(
         modifier = Modifier.fillMaxWidth(),
@@ -1107,7 +1112,7 @@ private fun SlideMusicColorDna(report: PeriodReport) {
     val c1 = genres.getOrNull(1)?.let { Color(it.colorHex) } ?: YandexColors.WavePink
     val c2 = genres.getOrNull(2)?.let { Color(it.colorHex) } ?: YandexColors.Yellow
 
-    val auraTime = rememberContinuousTimeSec(active = true, seedFromWallClock = true)
+    val auraTime = rememberContinuousTimeSec(active = !LocalStoryPaused.current, seedFromWallClock = true, targetFps = 24)
 
     Column(
         modifier = Modifier.fillMaxWidth(),
@@ -1331,7 +1336,7 @@ private fun SlideBiorhythmFacts(report: PeriodReport) {
             val peakHour = remember(hourly) {
                 hourly.indices.maxByOrNull { hourly[it] } ?: 18
             }
-            val bioTime = rememberContinuousTimeSec(active = true, seedFromWallClock = true)
+            val bioTime = rememberContinuousTimeSec(active = !LocalStoryPaused.current, seedFromWallClock = true, targetFps = 24)
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1488,7 +1493,7 @@ private fun SlideMusicPersona(report: PeriodReport) {
         }
 
         StaggeredReveal(delayMs = 80) {
-            val holoTime = rememberContinuousTimeSec(active = true, seedFromWallClock = true)
+            val holoTime = rememberContinuousTimeSec(active = !LocalStoryPaused.current, seedFromWallClock = true, targetFps = 24)
             // Holographic VIP Festival Backstage Pass
             Box(
                 modifier = Modifier
@@ -1503,15 +1508,38 @@ private fun SlideMusicPersona(report: PeriodReport) {
                         shape = RoundedCornerShape(26.dp)
                     )
             ) {
-                // Animated holographic foil diagonal shimmer sweep (travels completely off-card before wrap)
+                // Continuous C∞ Lissajous dual holographic radial shimmer (zero modulo jump / reset!)
                 Canvas(modifier = Modifier.matchParentSize()) {
-                    val sweep = (holoTime.value * 0.24f) % 1f
-                    val x = (-0.45f + sweep * 1.90f) * size.width
+                    val phase = holoTime.value * 0.85f
+                    val w = size.width
+                    val h = size.height
+                    val c1 = Offset(
+                        x = w * (0.50f + 0.42f * sin(phase)),
+                        y = h * (0.45f + 0.30f * cos(phase * 0.7f))
+                    )
                     drawRect(
-                        brush = Brush.linearGradient(
-                            colors = listOf(Color.Transparent, accent.copy(alpha = 0.14f), Color.White.copy(alpha = 0.10f), Color.Transparent),
-                            start = Offset(x - 100f, 0f),
-                            end = Offset(x + 120f, size.height)
+                        brush = Brush.radialGradient(
+                            colors = listOf(
+                                accent.copy(alpha = 0.18f),
+                                Color.White.copy(alpha = 0.06f),
+                                Color.Transparent
+                            ),
+                            center = c1,
+                            radius = w * 0.68f
+                        )
+                    )
+                    val c2 = Offset(
+                        x = w * (0.50f - 0.38f * cos(phase * 0.65f)),
+                        y = h * (0.55f + 0.28f * sin(phase * 0.9f))
+                    )
+                    drawRect(
+                        brush = Brush.radialGradient(
+                            colors = listOf(
+                                YandexColors.WaveCyan.copy(alpha = 0.14f),
+                                Color.Transparent
+                            ),
+                            center = c2,
+                            radius = w * 0.60f
                         )
                     )
                 }
@@ -2013,7 +2041,7 @@ private fun SpinningVinylArt(
     fallbackTitle: String,
     accentColor: Color
 ) {
-    val spinTime = rememberContinuousTimeSec(active = true, seedFromWallClock = true)
+    val spinTime = rememberContinuousTimeSec(active = !LocalStoryPaused.current, seedFromWallClock = true, targetFps = 24)
 
     Box(
         modifier = Modifier
