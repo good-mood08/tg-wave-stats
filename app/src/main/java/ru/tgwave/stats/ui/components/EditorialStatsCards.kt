@@ -179,20 +179,19 @@ fun rememberContinuousTimeSec(
             if (seedFromWallClock) (SystemClock.elapsedRealtime() % 3_600_000L) / 1000f else 0f
         )
     }
-    val minIntervalNs = 1_000_000_000L / targetFps.coerceIn(1, 60)
-    LaunchedEffect(active, isStarted, minIntervalNs) {
+    val stepMs = (1000L / targetFps.coerceIn(1, 30)).coerceAtLeast(33L)
+    LaunchedEffect(active, isStarted, stepMs) {
         if (!active || !isStarted) return@LaunchedEffect
-        var lastNs = withFrameNanos { it }
+        var lastMs = SystemClock.elapsedRealtime()
         while (true) {
-            withFrameNanos { now ->
-                val elapsedNs = now - lastNs
-                if (elapsedNs >= minIntervalNs) {
-                    val dt = (elapsedNs / 1_000_000_000f).coerceIn(0f, 0.12f)
-                    val next = state.floatValue + dt
-                    state.floatValue = if (next >= 36_000f) next - 36_000f else next
-                    lastNs = now
-                }
-            }
+            val now = SystemClock.elapsedRealtime()
+            val sleepMs = (stepMs - (now % stepMs)).coerceAtLeast(16L)
+            kotlinx.coroutines.delay(sleepMs)
+            val after = SystemClock.elapsedRealtime()
+            val dt = ((after - lastMs) / 1000f).coerceIn(0f, 0.2f)
+            lastMs = after
+            val next = state.floatValue + dt
+            state.floatValue = if (next >= 36_000f) next - 36_000f else next
         }
     }
     return state
@@ -222,19 +221,18 @@ fun rememberVinylSpinState(
 
     val angle = remember { mutableFloatStateOf(0f) }
     val degPerSec = 360_000f / durationMs.coerceAtLeast(100)
-    val minIntervalNs = 1_000_000_000L / targetFps.coerceIn(1, 60)
-    LaunchedEffect(spinning, isStarted, degPerSec, minIntervalNs) {
+    val stepMs = (1000L / targetFps.coerceIn(1, 30)).coerceAtLeast(33L)
+    LaunchedEffect(spinning, isStarted, degPerSec, stepMs) {
         if (!spinning || !isStarted) return@LaunchedEffect
-        var lastNs = withFrameNanos { it }
+        var lastMs = SystemClock.elapsedRealtime()
         while (true) {
-            withFrameNanos { now ->
-                val elapsedNs = now - lastNs
-                if (elapsedNs >= minIntervalNs) {
-                    val dt = (elapsedNs / 1_000_000_000f).coerceIn(0f, 0.12f)
-                    angle.floatValue = (angle.floatValue + dt * degPerSec) % 360f
-                    lastNs = now
-                }
-            }
+            val now = SystemClock.elapsedRealtime()
+            val sleepMs = (stepMs - (now % stepMs)).coerceAtLeast(16L)
+            kotlinx.coroutines.delay(sleepMs)
+            val after = SystemClock.elapsedRealtime()
+            val dt = ((after - lastMs) / 1000f).coerceIn(0f, 0.2f)
+            lastMs = after
+            angle.floatValue = (angle.floatValue + dt * degPerSec) % 360f
         }
     }
     return angle
@@ -357,7 +355,7 @@ fun SleeveWithPeekingVinyl(
     expandSubtitle: String = "",
     modifier: Modifier = Modifier
 ) {
-    val spinAngle = rememberVinylSpinState(spinning = spinning, durationMs = spinDurationMs)
+    val spinAngle = rememberVinylSpinState(spinning = spinning, durationMs = spinDurationMs, targetFps = 15)
     Box(
         modifier = modifier
             .width(sleeveSize + vinylPeek)
@@ -769,7 +767,7 @@ private fun LeaderPosterTile(
             }
 
             if (isCircle) {
-                val crownAngle = rememberVinylSpinState(spinning = true, durationMs = 14000)
+                val crownAngle = rememberVinylSpinState(spinning = true, durationMs = 14000, targetFps = 15)
                 Box(contentAlignment = Alignment.Center, modifier = Modifier.size(86.dp)) {
                     Canvas(modifier = Modifier.fillMaxSize()) {
                         drawRadialEqualizerCrown(
@@ -875,7 +873,7 @@ fun RepeatAndDiscoveryRow(
                 .padding(13.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            val loopTime = rememberContinuousTimeSec(active = true, seedFromWallClock = true, targetFps = 20)
+            val loopTime = rememberContinuousTimeSec(active = true, seedFromWallClock = true, targetFps = 15)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -963,7 +961,7 @@ fun RepeatAndDiscoveryRow(
                 .padding(13.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            val sparkleTime = rememberContinuousTimeSec(active = true, seedFromWallClock = true, targetFps = 20)
+            val sparkleTime = rememberContinuousTimeSec(active = true, seedFromWallClock = true, targetFps = 15)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -1317,7 +1315,7 @@ fun ArtistLeaderHeroCard(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
-                    val heroCrownSpin = rememberVinylSpinState(spinning = true, durationMs = 15000)
+                    val heroCrownSpin = rememberVinylSpinState(spinning = true, durationMs = 15000, targetFps = 15)
                     Box(contentAlignment = Alignment.Center, modifier = Modifier.size(96.dp)) {
                         Canvas(modifier = Modifier.fillMaxSize()) {
                             drawRadialEqualizerCrown(

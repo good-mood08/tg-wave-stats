@@ -151,18 +151,13 @@ fun KaraokeLyricsOverlay(
             smoothPosMs = latestClock.first
             return@LaunchedEffect
         }
-        var lastEmitNs = 0L
         while (true) {
-            withFrameNanos { nowNs ->
-                if (nowNs - lastEmitNs >= 33_000_000L) {
-                    lastEmitNs = nowNs
-                    val (pos, ts, spd) = latestClock
-                    val maxDur = latestDurMs
-                    val delta = if (ts > 0L) (SystemClock.elapsedRealtime() - ts).coerceIn(0L, 4000L) else 0L
-                    val next = pos + (delta * spd).toLong()
-                    smoothPosMs = if (maxDur > 0L) next.coerceIn(0L, maxDur) else next
-                }
-            }
+            kotlinx.coroutines.delay(33L)
+            val (pos, ts, spd) = latestClock
+            val maxDur = latestDurMs
+            val delta = if (ts > 0L) (SystemClock.elapsedRealtime() - ts).coerceIn(0L, 4000L) else 0L
+            val next = pos + (delta * spd).toLong()
+            smoothPosMs = if (maxDur > 0L) next.coerceIn(0L, maxDur) else next
         }
     }
 

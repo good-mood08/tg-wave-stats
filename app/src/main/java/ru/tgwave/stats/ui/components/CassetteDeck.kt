@@ -97,20 +97,17 @@ fun CassetteDeckView(
 
     LaunchedEffect(isPlaying, isStarted) {
         if (!isPlaying || !isStarted) return@LaunchedEffect
-        var lastNs = withFrameNanos { it }
+        var lastMs = android.os.SystemClock.elapsedRealtime()
         while (true) {
-            withFrameNanos { now ->
-                val elapsedNs = now - lastNs
-                if (elapsedNs >= 33_000_000L) {
-                    val dt = (elapsedNs / 1_000_000_000f).coerceIn(0f, 0.12f)
-                    val p = latestProgress.coerceIn(0f, 1f)
-                    val leftSpeed = 58f + p * 44f
-                    val rightSpeed = 102f - p * 44f
-                    leftAngleDeg = (leftAngleDeg + dt * leftSpeed) % 360f
-                    rightAngleDeg = (rightAngleDeg + dt * rightSpeed) % 360f
-                    lastNs = now
-                }
-            }
+            kotlinx.coroutines.delay(33L)
+            val now = android.os.SystemClock.elapsedRealtime()
+            val dt = ((now - lastMs) / 1000f).coerceIn(0f, 0.15f)
+            lastMs = now
+            val p = latestProgress.coerceIn(0f, 1f)
+            val leftSpeed = 58f + p * 44f
+            val rightSpeed = 102f - p * 44f
+            leftAngleDeg = (leftAngleDeg + dt * leftSpeed) % 360f
+            rightAngleDeg = (rightAngleDeg + dt * rightSpeed) % 360f
         }
     }
 

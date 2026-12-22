@@ -624,18 +624,15 @@ fun rememberLiveBeatFrame(
         val rawBandsBuffer = FloatArray(12)
 
         var clockPhase = 0f
-        var lastFrameNs = withFrameNanos { it }
-        var lastEmitNs = 0L
+        var lastMs = SystemClock.elapsedRealtime()
 
-        while (true) {
-            withFrameNanos { nowNs ->
-                if (nowNs - lastEmitNs < 40_000_000L) return@withFrameNanos
-                lastEmitNs = nowNs
-                val dt = ((nowNs - lastFrameNs) / 1_000_000_000f).coerceIn(0.004f, 0.08f)
-                lastFrameNs = nowNs
-                val nowMs = SystemClock.elapsedRealtime()
+        while (isActive) {
+            delay(40L)
+            val nowMs = SystemClock.elapsedRealtime()
+            val dt = ((nowMs - lastMs) / 1000f).coerceIn(0.01f, 0.12f)
+            lastMs = nowMs
 
-                val snap = telemetry.readInto(rawBandsBuffer)
+            val snap = telemetry.readInto(rawBandsBuffer)
                 if (hasAudioPermission && snap.useLiveFft) {
                     smoothBass = if (snap.bass > smoothBass) {
                         smoothBass + (snap.bass - smoothBass) * 0.48f
@@ -756,7 +753,6 @@ fun rememberLiveBeatFrame(
                         effectiveBpm = targetBpm
                     )
                 }
-            }
         }
     }
 

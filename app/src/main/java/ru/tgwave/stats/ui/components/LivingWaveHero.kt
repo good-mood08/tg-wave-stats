@@ -947,20 +947,20 @@ private fun HeroCardFooter(
 private fun HeroEmptyPlaceholder() {
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Text(
-            text = "● ЭФИР TELEGRAM",
+            text = "● ЭФИР ВОЛНЫ",
             color = YandexColors.Yellow,
             fontSize = 11.sp,
             fontWeight = FontWeight.ExtraBold,
             letterSpacing = 1.2.sp
         )
         Text(
-            text = "Ждём первый трек из Telegram",
+            text = "Ждём первый трек",
             color = Color.White,
             fontSize = 20.sp,
             fontWeight = FontWeight.ExtraBold
         )
         Text(
-            text = "Включи музыку в Telegram — обложка и кассета оживут прямо под бит трека.",
+            text = "Включи музыку в выбранном плеере — обложка и кассета оживут прямо под бит трека.",
             color = YandexColors.TextSecondary,
             fontSize = 13.sp
         )
