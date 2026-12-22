@@ -136,13 +136,3 @@ app/src/main/java/ru/tgwave/stats/
 # Release APK (с R8, minifyEnabled = true и shrinkResources = true)
 ./gradlew assembleRelease
 ```
-
-### Подпись Release-сборки
-При отсутствии `keystore.properties` релизная сборка подписывается локальным debug-ключом. Для подписи собственным релизным ключом создайте `keystore.properties` в корне проекта (файл добавлен в `.gitignore`):
-
-```properties
-storeFile=release.jks
-storePassword=***
-keyAlias=***
-keyPassword=***
-```
