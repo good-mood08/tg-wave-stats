@@ -1014,7 +1014,7 @@ class LyricsRepository(private val db: StatsDatabaseHelper) {
     private fun httpGet(
         urlString: String,
         timeoutMs: Int = 6000,
-        userAgent: String = "TGWaveStats/1.2 (https://github.com/good-mood08/tg-wave-stats)"
+        userAgent: String = "VolnaStats/1.2 (https://github.com/good-mood08/volna-stats)"
     ): String? {
         val conn = (URL(urlString).openConnection() as? HttpURLConnection) ?: return null
         return try {

@@ -22,6 +22,8 @@ import ru.tgwave.stats.domain.ArtistDetailReport
 import ru.tgwave.stats.domain.GenreDetailReport
 import ru.tgwave.stats.domain.ListeningEvent
 import ru.tgwave.stats.domain.LiveNowPlaying
+import ru.tgwave.stats.domain.MediaSourceGroup
+import ru.tgwave.stats.domain.MediaSources
 import ru.tgwave.stats.domain.PeriodFilter
 import ru.tgwave.stats.domain.PeriodReport
 import ru.tgwave.stats.domain.StatsCalculator
@@ -29,6 +31,7 @@ import ru.tgwave.stats.domain.TrackDetailReport
 import ru.tgwave.stats.domain.YearMonthKey
 import ru.tgwave.stats.service.ShazamCatchResult
 import ru.tgwave.stats.service.TelegramMediaListenerService
+import ru.tgwave.stats.service.TrackLaunchHelper
 import ru.tgwave.stats.share.StatsDataExporter
 import ru.tgwave.stats.ui.audio.hasRecordAudioPermission
 import ru.tgwave.stats.ui.components.RecognitionTarget
@@ -115,6 +118,11 @@ data class MainUiState(
     val isListenerBound: Boolean = false,
     val hasAudioPermission: Boolean = false,
     val installedTelegramClients: List<Pair<String, String>> = emptyList(),
+    val enabledSources: Set<MediaSourceGroup> = emptySet(),
+    val installedSources: Set<MediaSourceGroup> = emptySet(),
+    val availableSources: List<MediaSourceGroup> = emptyList(),
+    val selectedSourceFilter: MediaSourceGroup? = null,
+    val telegramMusicBot: String = TrackLaunchHelper.DEFAULT_TG_BOT,
     val fuzzyMatchingEnabled: Boolean = true,
     val aiSettings: AiSettings = AiSettings(),
     val unresolvedTracks: List<UnresolvedTrackItem> = emptyList(),
@@ -135,6 +143,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     )
     private val _detailRoutes = MutableStateFlow<List<DetailRoute>>(emptyList())
     private val _selectedCalendarDate = MutableStateFlow<LocalDate?>(null)
+    private val _selectedSourceFilter = MutableStateFlow<MediaSourceGroup?>(null)
     private val _dayExplorerRequest = MutableStateFlow<DayExplorerRequest?>(null)
     private val _showWrapped = MutableStateFlow(false)
     private val _lyricsUi = MutableStateFlow(LyricsUiState())
@@ -145,7 +154,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var lyricsFetchJob: Job? = null
     private var snapshottedUnresolvedPool: List<UnresolvedTrackItem> = emptyList()
 
-    private val _uiState = MutableStateFlow(MainUiState(aiSettings = repository.aiSettings.value))
+    private val _uiState = MutableStateFlow(
+        MainUiState(
+            aiSettings = repository.aiSettings.value,
+            enabledSources = repository.enabledSources.value,
+            telegramMusicBot = repository.telegramMusicBot.value
+        )
+    )
     val uiState: StateFlow<MainUiState> = _uiState.asStateFlow()
 
     val liveNowPlaying: StateFlow<LiveNowPlaying?> = repository.liveNowPlaying
@@ -154,17 +169,27 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     init {
         refreshPermissions()
         viewModelScope.launch {
+            repository.enabledSources.collect { sources ->
+                _uiState.value = _uiState.value.copy(enabledSources = sources)
+            }
+        }
+        viewModelScope.launch {
+            repository.telegramMusicBot.collect { bot ->
+                _uiState.value = _uiState.value.copy(telegramMusicBot = bot)
+            }
+        }
+        viewModelScope.launch {
             combine(
                 _selectedTab,
                 _selectedFilter,
                 repository.eventsVersion,
                 _detailRoutes,
-                _showWrapped
-            ) { tab, filter, _, routes, showWrapped ->
-                Tuple5(tab, filter, routes, showWrapped, Unit)
-            }.collect { (tab, filter, routes, showWrapped, _) ->
-                val (report, recent, months, detailState, unresolved) = withContext(Dispatchers.IO) {
-                    val bundle = repository.loadDashboardBundle(filter)
+                combine(_showWrapped, _selectedSourceFilter) { w, s -> w to s }
+            ) { tab, filter, _, routes, (showWrapped, sourceFilter) ->
+                Tuple5(tab, filter, routes, showWrapped, sourceFilter)
+            }.collect { (tab, filter, routes, showWrapped, sourceFilter) ->
+                val (report, recent, months, detailState, bundleExtras) = withContext(Dispatchers.IO) {
+                    val bundle = repository.loadDashboardBundle(filter, sourceFilter)
                     val rep = bundle.report
                     val rec = bundle.recentEvents
                     val m = bundle.availableYearMonths
@@ -184,12 +209,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         )
                         null -> null
                     }
-                    Tuple5(rep, rec, m, det, bundle.unresolvedTracks)
+                    Tuple5(rep, rec, m, det, bundle.unresolvedTracks to bundle.availableSources)
                 }
+                val (unresolved, availSources) = bundleExtras
                 _uiState.value = _uiState.value.copy(
                     selectedTab = tab,
                     requestedChartSection = _requestedChartSection.value,
                     selectedFilter = filter,
+                    selectedSourceFilter = sourceFilter,
+                    availableSources = availSources,
                     report = report,
                     recentEvents = recent,
                     availableYearMonths = months,
@@ -312,6 +340,50 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun selectFilter(filter: PeriodFilter) {
         _selectedFilter.value = filter
+    }
+
+    fun selectSourceFilter(source: MediaSourceGroup?) {
+        _selectedSourceFilter.value = source
+    }
+
+    fun toggleMediaSource(group: MediaSourceGroup) {
+        repository.toggleMediaSource(group)
+        TelegramMediaListenerService.notifySourcesChanged()
+    }
+
+    fun setTelegramMusicBot(rawBot: String) {
+        repository.setTelegramMusicBot(rawBot)
+        val cleaned = repository.telegramMusicBot.value
+        _statusMsg.value = if (cleaned.isNotBlank()) {
+            "Бот для поиска в Telegram: @$cleaned"
+        } else {
+            "Режим: копирование названия и открытие Telegram"
+        }
+    }
+
+    fun launchTrack(
+        context: Context,
+        artist: String,
+        title: String,
+        sourcePackage: String?,
+        targetOverride: MediaSourceGroup? = null
+    ) {
+        val feedback = TrackLaunchHelper.openTrack(
+            context = context,
+            artist = artist,
+            title = title,
+            preferredPackage = sourcePackage,
+            telegramBotUsername = repository.telegramMusicBot.value,
+            targetGroupOverride = targetOverride
+        )
+        if (!feedback.isNullOrBlank()) {
+            _statusMsg.value = feedback
+        }
+    }
+
+    fun copyTrackQuery(context: Context, artist: String, title: String) {
+        val copied = TrackLaunchHelper.copyTrackQuery(context, artist, title)
+        _statusMsg.value = "Скопировано: $copied"
     }
 
     fun openArtist(artistName: String) {
@@ -779,7 +851,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             isIgnoringBatteryOpt = TelegramMediaListenerService.isIgnoringBatteryOptimizations(ctx),
             isListenerBound = TelegramMediaListenerService.isServiceConnected,
             hasAudioPermission = hasRecordAudioPermission(ctx),
-            installedTelegramClients = TelegramMediaListenerService.detectInstalledTelegramClients(ctx)
+            installedTelegramClients = TelegramMediaListenerService.detectInstalledTelegramClients(ctx),
+            installedSources = MediaSources.detectInstalledGroups(ctx),
+            enabledSources = repository.enabledSources.value,
+            telegramMusicBot = repository.telegramMusicBot.value
         )
     }
 

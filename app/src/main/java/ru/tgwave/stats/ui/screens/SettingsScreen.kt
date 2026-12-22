@@ -38,10 +38,13 @@ import android.content.Intent
 import android.net.Uri
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.foundation.border
 import ru.tgwave.stats.data.AiSettings
 import ru.tgwave.stats.data.BatchAiPromptHelper
 import ru.tgwave.stats.data.UnresolvedTrackItem
+import ru.tgwave.stats.domain.MediaSourceGroup
 import ru.tgwave.stats.service.OemBackgroundHelper
+import ru.tgwave.stats.service.TrackLaunchHelper
 import java.net.URLEncoder
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -69,6 +72,8 @@ fun SettingsScreen(
     onOpenMiuiAutostart: () -> Unit = {},
     onOpenMiuiBattery: () -> Unit = {},
     onRequestAudioPermission: () -> Unit,
+    onToggleMediaSource: (MediaSourceGroup) -> Unit = {},
+    onSetTelegramMusicBot: (String) -> Unit = {},
     onUpdateAiSettings: (AiSettings) -> Unit = {},
     onApplyBatchAiResponse: (String) -> Unit = {},
     onSnapshotUnresolvedPool: (List<UnresolvedTrackItem>) -> Unit = {},
@@ -166,7 +171,7 @@ fun SettingsScreen(
 
                 PermissionChecklistRow(
                     title = "1. Доступ к уведомлениям",
-                    description = "Позволяет читать медиаплеер Telegram в шторке (без доступа к переписке).",
+                    description = "Позволяет читать медиаплеер выбранных музыкальных приложений (без доступа к переписке).",
                     granted = state.hasNotificationAccess,
                     buttonText = if (state.hasNotificationAccess) "Открыть настройки" else "Выдать доступ",
                     onClick = onOpenNotificationSettings
@@ -321,7 +326,7 @@ fun SettingsScreen(
             }
         }
 
-        // Detected Telegram clients
+        // Multi-source music picker (user explicitly chooses which apps to track)
         item {
             Column(
                 modifier = Modifier
@@ -329,40 +334,185 @@ fun SettingsScreen(
                     .clip(RoundedCornerShape(22.dp))
                     .background(YandexColors.Surface)
                     .padding(18.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Text(
-                    text = "Telegram",
-                    style = MaterialTheme.typography.titleLarge,
-                    color = YandexColors.TextPrimary
-                )
-
-                if (state.installedTelegramClients.isEmpty()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
                     Text(
-                        text = "Установленные клиенты Telegram определяются автоматически, как только начинает играть музыка.",
-                        color = YandexColors.TextSecondary,
-                        fontSize = 13.sp
+                        text = "Источники музыки",
+                        style = MaterialTheme.typography.titleLarge,
+                        color = YandexColors.TextPrimary
                     )
-                } else {
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .background(
+                                if (state.enabledSources.isNotEmpty()) YandexColors.YellowSoft
+                                else Color.White.copy(alpha = 0.08f)
+                            )
+                            .padding(horizontal = 10.dp, vertical = 4.dp)
                     ) {
-                        state.installedTelegramClients.forEach { (_, name) ->
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(50))
-                                    .background(YandexColors.YellowSoft)
-                                    .padding(horizontal = 12.dp, vertical = 6.dp)
+                        Text(
+                            text = "${state.enabledSources.size} из ${MediaSourceGroup.entries.size}",
+                            color = if (state.enabledSources.isNotEmpty()) YandexColors.Yellow else YandexColors.TextMuted,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+                Text(
+                    text = "Выбери, из каких приложений собирать статистику. Ничего не включается автоматически.",
+                    color = YandexColors.TextSecondary,
+                    fontSize = 12.sp
+                )
+                MediaSourceGroup.entries.forEach { group ->
+                    val enabled = group in state.enabledSources
+                    val installed = group in state.installedSources
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(if (enabled) YandexColors.YellowSoft else YandexColors.SurfaceElevated)
+                            .border(
+                                width = 0.9.dp,
+                                color = if (enabled) YandexColors.Yellow.copy(alpha = 0.50f) else Color.White.copy(alpha = 0.06f),
+                                shape = RoundedCornerShape(14.dp)
+                            )
+                            .clickable { onToggleMediaSource(group) }
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
                                 Text(
-                                    text = "✓ $name",
-                                    color = YandexColors.Yellow,
-                                    fontSize = 12.sp,
+                                    text = group.label,
+                                    color = if (enabled) YandexColors.Yellow else YandexColors.TextPrimary,
+                                    fontSize = 14.sp,
                                     fontWeight = FontWeight.Bold
+                                )
+                                if (installed) {
+                                    Text(
+                                        text = "установлено",
+                                        color = YandexColors.WaveEmerald,
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                            }
+                            Text(
+                                text = group.description,
+                                color = YandexColors.TextMuted,
+                                fontSize = 11.sp
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Box(
+                            modifier = Modifier
+                                .size(24.dp)
+                                .clip(CircleShape)
+                                .background(if (enabled) YandexColors.Yellow else Color.White.copy(alpha = 0.10f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (enabled) {
+                                Icon(
+                                    imageVector = AppIcons.Check,
+                                    contentDescription = null,
+                                    tint = YandexColors.OnYellow,
+                                    modifier = Modifier.size(14.dp)
                                 )
                             }
                         }
+                    }
+                }
+            }
+        }
+
+        // Telegram music search bot picker
+        item {
+            var botDraft by remember(state.telegramMusicBot) { mutableStateOf(state.telegramMusicBot) }
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(22.dp))
+                    .background(YandexColors.Surface)
+                    .padding(18.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    text = "Бот для запуска треков из Telegram",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = YandexColors.TextPrimary
+                )
+                Text(
+                    text = "Кнопка «Слушать» на треке из Telegram откроет чат с этим ботом и сразу подставит название трека.",
+                    color = YandexColors.TextSecondary,
+                    fontSize = 12.sp
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    TrackLaunchHelper.BOT_PRESETS.forEach { (username, label) ->
+                        val selected = state.telegramMusicBot.equals(username, ignoreCase = true)
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50))
+                                .background(if (selected) YandexColors.Yellow else YandexColors.SurfaceElevated)
+                                .clickable {
+                                    botDraft = username
+                                    onSetTelegramMusicBot(username)
+                                }
+                                .padding(horizontal = 11.dp, vertical = 6.dp)
+                        ) {
+                            Text(
+                                text = label,
+                                color = if (selected) YandexColors.OnYellow else YandexColors.TextPrimary,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    OutlinedTextField(
+                        value = botDraft,
+                        onValueChange = { botDraft = it },
+                        singleLine = true,
+                        placeholder = { Text("Например: vkm_bot", color = YandexColors.TextMuted, fontSize = 13.sp) },
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = YandexColors.Yellow,
+                            unfocusedBorderColor = Color.White.copy(alpha = 0.16f),
+                            focusedTextColor = YandexColors.TextPrimary,
+                            unfocusedTextColor = YandexColors.TextPrimary,
+                            cursorColor = YandexColors.Yellow
+                        ),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.weight(1f)
+                    )
+                    Button(
+                        onClick = { onSetTelegramMusicBot(botDraft) },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = YandexColors.Yellow,
+                            contentColor = YandexColors.OnYellow
+                        ),
+                        shape = RoundedCornerShape(14.dp),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 14.dp)
+                    ) {
+                        Text("Ок", fontWeight = FontWeight.ExtraBold)
                     }
                 }
             }

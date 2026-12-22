@@ -1,23 +1,22 @@
-# ТГ Волна (TG Wave Stats)
+# Волна (Volna Stats)
 
 [![Android](https://img.shields.io/badge/Android-8.0%2B%20(API%2026%2B)-3DDC84?logo=android&logoColor=white)](https://developer.android.com/)
 [![Kotlin](https://img.shields.io/badge/Kotlin-2.2-7F52FF?logo=kotlin&logoColor=white)](https://kotlinlang.org/)
 [![Jetpack Compose](https://img.shields.io/badge/Jetpack%20Compose-Material%203-4285F4?logo=jetpackcompose&logoColor=white)](https://developer.android.com/jetpack/compose)
-[![Release](https://img.shields.io/badge/Release-v1.0.0-FFE01B?labelColor=101015)](https://github.com/good-mood08/tg-wave-stats/releases/tag/v1.0.0)
+[![Release](https://img.shields.io/badge/Release-v1.2.0-FFE01B?labelColor=101015)](https://github.com/good-mood08/volna-stats/releases/tag/v1.2.0)
 
-**ТГ Волна** — Android-приложение, которое в фоне отслеживает музыку, которую вы слушаете в **Telegram** (и альтернативных клиентах), автоматически подтягивает HD-обложки, фото артистов, жанры, год релиза и BPM, строит живые бит-анимации и собирает красивую статистику и итоги в стиле Яндекс Музыки.
+**Волна** — Android-приложение, которое в фоне отслеживает музыку из выбранных вами плееров (**Telegram**, **Яндекс Музыка**, **VK / VK Музыка**, **YouTube Music**, **YouTube** с умным фильтром музыки и локальных плееров — Mi Music, Poweramp, Musicolet, AIMP, Spotify, VLC и др.), автоматически подтягивает HD-обложки, фото артистов, жанры, год релиза, BPM и синхронизированные тексты для караоке, строит живые бит-анимации и позволяет открывать любой трек из статистики в один тап.
 
 ---
 
 ## Основные возможности
 
-### 1. Умный перехват музыки из Telegram
-- Работает через `NotificationListenerService` + `MediaSessionManager` (`org.telegram.messenger`, Telegram X, Nekogram, AyuGram, Plus, Cherrygram и др.).
-- **Фильтрация голосовых и кружков**: отсекает voice/video notes (проверяет музыкальные `CustomAction` плеера Telegram, `ACTION_SKIP_*`, длительность и очистку тегов).
-- **Защита от двойного зачёта**:
-  - Порог зачёта **10 секунд** (для треков до 30 сек — треть длительности).
-  - Склейка прерванных фрагментов (`findContinuableEvent` / `recordOrContinuePlay`): пауза, буферизация или возврат в середину трека продолжают текущую запись вместо создания дубля.
-  - Обработка режима «Зациклить трек» для честного учёта повторов.
+### 1. Мульти-источники и умный перехват
+- **Полный контроль источников**: по умолчанию ни один источник не включён — в Настройках вы сами отмечаете плееры, откуда собирать статистику (Telegram, Telegram X, Nekogram, AyuGram, Яндекс Музыка, VK / VK Музыка, YouTube Music, YouTube, локальные и другие аудиоплееры).
+- **Умный фильтр для обычного YouTube**: отсекает подкасты, обзоры, стримы, шортсы и ролики вне `50с–12м`, очищает `- Topic` / `(Official Video)` и перепроверяет спорные ролики по музыкальным каталогам.
+- **Фильтрация голосовых и кружков Telegram**: проверяет музыкальные `CustomAction` плеера, `ACTION_SKIP_*`, длительность и очистку тегов.
+- **Запуск треков из статистики (`▶`)**: тап по кнопке запуска открывает трек в поиске исходного приложения (Telegram через настраиваемого бота вроде `@vkm_bot`, Яндекс Музыка, VK Музыка, YouTube Music, YouTube или локальный плеер через `MEDIA_PLAY_FROM_SEARCH`).
+- **Защита от двойного зачёта**: склейка прерванных фрагментов, честный учёт повторов и фильтрация по конкретному источнику.
 
 ### 2. Живой бит-синхронизатор и Кассетная дека
 - **PLL-трекер темпа и фазы**: 50 Гц опрос `Visualizer(0).getFft()` с дедупликацией буфера, автокорреляционной оценкой темпа (`71–176 BPM`), фазовым выравниванием по последним 7 долям и компенсацией задержки Bluetooth/динамиков (`170 мс` / `35 мс`).

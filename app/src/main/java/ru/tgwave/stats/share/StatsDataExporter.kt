@@ -21,7 +21,7 @@ object StatsDataExporter {
     fun buildCsvFile(context: Context, events: List<ListeningEvent>): File {
         val dir = File(context.cacheDir, "shared_reports")
         if (!dir.exists()) dir.mkdirs()
-        val outFile = File(dir, "tg_wave_history.csv")
+        val outFile = File(dir, "volna_history.csv")
 
         val zone = ZoneId.systemDefault()
         val sb = StringBuilder()
@@ -53,11 +53,11 @@ object StatsDataExporter {
     fun buildJsonFile(context: Context, report: PeriodReport, events: List<ListeningEvent>): File {
         val dir = File(context.cacheDir, "shared_reports")
         if (!dir.exists()) dir.mkdirs()
-        val outFile = File(dir, "tg_wave_stats.json")
+        val outFile = File(dir, "volna_stats.json")
 
         val zone = ZoneId.systemDefault()
         val root = JSONObject().apply {
-            put("app", "ТГ Волна")
+            put("app", "Волна")
             put("exportedAt", Instant.now().atZone(zone).format(isoFmt))
             put("periodLabel", report.periodLabel)
             put("totalMinutes", report.totalMinutes)

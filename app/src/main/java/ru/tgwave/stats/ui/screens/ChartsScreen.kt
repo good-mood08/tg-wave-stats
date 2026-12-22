@@ -53,6 +53,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import ru.tgwave.stats.domain.ArtistStat
 import ru.tgwave.stats.domain.GenreStat
+import ru.tgwave.stats.domain.MediaSourceGroup
 import ru.tgwave.stats.domain.PeriodFilter
 import ru.tgwave.stats.domain.TrackStat
 import ru.tgwave.stats.ui.ChartSection
@@ -87,6 +88,8 @@ private enum class ArtistSortMode(val label: String) {
 fun ChartsScreen(
     state: MainUiState,
     onSelectFilter: (PeriodFilter) -> Unit,
+    onSelectSourceFilter: (MediaSourceGroup?) -> Unit = {},
+    onLaunchTrack: (artist: String, title: String, sourcePackage: String?) -> Unit = { _, _, _ -> },
     onOpenArtist: (String) -> Unit,
     onOpenGenre: (String) -> Unit,
     onOpenTrack: (String, String) -> Unit
@@ -187,6 +190,16 @@ fun ChartsScreen(
             )
         }
 
+        if (state.availableSources.size > 1) {
+            item {
+                SourceFilterStrip(
+                    availableSources = state.availableSources,
+                    selectedSource = state.selectedSourceFilter,
+                    onSelectSource = onSelectSourceFilter
+                )
+            }
+        }
+
         // 4-segment control: Треки / Артисты / Жанры / Годы
         item {
             Row(
@@ -257,7 +270,8 @@ fun ChartsScreen(
                                         rank = index + 4,
                                         track = track,
                                         relativeRatio = track.listenedMinutes.toFloat() / maxTrackMinutes.toFloat(),
-                                        onClick = { onOpenTrack(track.artistName, track.title) }
+                                        onClick = { onOpenTrack(track.artistName, track.title) },
+                                        onLaunch = { onLaunchTrack(track.artistName, track.title, track.primarySourcePackage) }
                                     )
                                     if (index < rest.lastIndex) {
                                         HorizontalDivider(
@@ -623,6 +637,23 @@ fun ChartsScreen(
                                                 overflow = TextOverflow.Ellipsis
                                             )
                                         }
+                                        Box(
+                                            modifier = Modifier
+                                                .size(28.dp)
+                                                .clip(CircleShape)
+                                                .background(YandexColors.Yellow.copy(alpha = 0.14f))
+                                                .clickable {
+                                                    onLaunchTrack(track.artistName, track.title, track.primarySourcePackage)
+                                                },
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Text(
+                                                text = "▶",
+                                                color = YandexColors.Yellow,
+                                                fontSize = 10.sp,
+                                                fontWeight = FontWeight.Black
+                                            )
+                                        }
                                         Text(
                                             text = "›",
                                             color = YandexColors.TextMuted,
@@ -867,7 +898,8 @@ private fun TrackChartRow(
     track: TrackStat,
     relativeRatio: Float,
     rankWidthDp: Int = 30,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    onLaunch: (() -> Unit)? = null
 ) {
     val barFraction = relativeRatio.coerceIn(0.06f, 1f)
     Row(
@@ -978,6 +1010,24 @@ private fun TrackChartRow(
                 fontSize = 10.sp,
                 style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum")
             )
+        }
+        if (onLaunch != null) {
+            Spacer(modifier = Modifier.width(6.dp))
+            Box(
+                modifier = Modifier
+                    .size(28.dp)
+                    .clip(CircleShape)
+                    .background(YandexColors.Yellow.copy(alpha = 0.14f))
+                    .clickable(onClick = onLaunch),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = "▶",
+                    color = YandexColors.Yellow,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Black
+                )
+            }
         }
     }
 }

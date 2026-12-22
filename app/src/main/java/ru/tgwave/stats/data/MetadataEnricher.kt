@@ -846,7 +846,7 @@ class MetadataEnricher(
             val json = fetchJson(
                 "https://musicbrainz.org/ws/2/recording?query=$encoded&fmt=json&limit=8",
                 timeoutMs = 5500,
-                userAgent = "TGWaveStats/1.1 (https://github.com/good-mood08/tg-wave-stats)"
+                userAgent = "VolnaStats/1.1 (https://github.com/good-mood08/volna-stats)"
             ) ?: return emptyList()
             val recordings = json.optJSONArray("recordings") ?: return emptyList()
             val limit = min(recordings.length(), 8)

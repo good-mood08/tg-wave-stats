@@ -37,7 +37,7 @@ object ReportImageExporter {
         val bitmap = renderStoryPoster(report, context.cacheDir, style)
         val dir = File(context.cacheDir, "shared_reports")
         if (!dir.exists()) dir.mkdirs()
-        val outFile = File(dir, "tg_wave_wrapped.png")
+        val outFile = File(dir, "volna_wrapped.png")
         FileOutputStream(outFile).use { stream ->
             bitmap.compress(Bitmap.CompressFormat.PNG, 100, stream)
         }
@@ -54,11 +54,11 @@ object ReportImageExporter {
             putExtra(Intent.EXTRA_STREAM, uri)
             putExtra(
                 Intent.EXTRA_TEXT,
-                "Моя музыкальная распаковка в Telegram (${report.periodLabel}) — ${report.totalMinutes} мин. на волне!"
+                "Моя музыкальная распаковка (${report.periodLabel}) — ${report.totalMinutes} мин. на волне!"
             )
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
-        val chooser = Intent.createChooser(shareIntent, "Поделиться итогами в Telegram")
+        val chooser = Intent.createChooser(shareIntent, "Поделиться итогами")
         chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         context.startActivity(chooser)
     }
@@ -422,7 +422,7 @@ object ReportImageExporter {
             textSize = 29f
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
         }
-        canvas.drawText("ТГ Волна • Итоги Telegram", pad + 68f, 1814f, footerPaint)
+        canvas.drawText("Волна • Музыкальные итоги", pad + 68f, 1814f, footerPaint)
         val rightTag = report.periodLabel
         val bw = footerPaint.measureText(rightTag)
         canvas.drawText(rightTag, width - pad - bw, 1814f, footerPaint)

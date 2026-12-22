@@ -189,7 +189,7 @@ object LyricQuoteExporter {
             textAlign = Paint.Align.RIGHT
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
         }
-        canvas.drawText("ТГ Волна", w - 84f, 1230f, badgePaint)
+        canvas.drawText("Волна", w - 84f, 1230f, badgePaint)
 
         return bmp
     }

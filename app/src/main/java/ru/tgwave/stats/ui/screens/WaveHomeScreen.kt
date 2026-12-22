@@ -63,6 +63,8 @@ import ru.tgwave.stats.R
 import ru.tgwave.stats.domain.ArtistStat
 import ru.tgwave.stats.domain.ListeningEvent
 import ru.tgwave.stats.domain.LiveNowPlaying
+import ru.tgwave.stats.domain.MediaSourceGroup
+import ru.tgwave.stats.domain.MediaSources
 import ru.tgwave.stats.domain.PeriodFilter
 import ru.tgwave.stats.domain.PeriodReport
 import ru.tgwave.stats.domain.StatsCalculator
@@ -105,6 +107,8 @@ fun WaveHomeScreen(
     onDeleteEvent: (Long) -> Unit = {},
     onDeleteTrack: (String, String) -> Unit = { _, _ -> },
     onDeleteArtist: (String) -> Unit = {},
+    onSelectSourceFilter: (MediaSourceGroup?) -> Unit = {},
+    onLaunchTrack: (artist: String, title: String, sourcePackage: String?) -> Unit = { _, _, _ -> },
     onHeroVisibilityChanged: (Boolean) -> Unit = {}
 ) {
     var showMonthPicker by remember { mutableStateOf(false) }
@@ -179,11 +183,25 @@ fun WaveHomeScreen(
             )
         }
 
+        if (state.availableSources.size > 1) {
+            item {
+                SourceFilterStrip(
+                    availableSources = state.availableSources,
+                    selectedSource = state.selectedSourceFilter,
+                    onSelectSource = onSelectSourceFilter,
+                    modifier = Modifier.padding(horizontal = 16.dp)
+                )
+            }
+        }
+
         if (report.totalPlays == 0) {
             item {
                 EmptyWaveCard(
                     hasNotificationAccess = state.hasNotificationAccess,
+                    isTotallyEmpty = report.allDaysMap.isEmpty(),
+                    hasEnabledSources = state.enabledSources.isNotEmpty(),
                     onOpenNotificationSettings = onOpenNotificationSettings,
+                    onOpenSettings = onOpenSettings,
                     modifier = Modifier.padding(horizontal = 16.dp)
                 )
             }
@@ -476,6 +494,7 @@ fun WaveHomeScreen(
                                 RecentEventRow(
                                     event = event,
                                     onClick = { onOpenTrack(event.artistsDisplay, event.title) },
+                                    onLaunch = { onLaunchTrack(event.primaryArtist, event.title, event.sourcePackage) },
                                     onOpenArtist = { onOpenArtist(event.primaryArtist) },
                                     onDeleteEvent = { onDeleteEvent(event.id) },
                                     onDeleteTrack = { onDeleteTrack(event.primaryArtist, event.title) },
@@ -599,6 +618,67 @@ fun MonthPickerDialog(
             }
         }
     )
+}
+
+@Composable
+fun SourceFilterStrip(
+    availableSources: List<MediaSourceGroup>,
+    selectedSource: MediaSourceGroup?,
+    onSelectSource: (MediaSourceGroup?) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        val allSelected = selectedSource == null
+        Box(
+            modifier = Modifier
+                .clip(RoundedCornerShape(50))
+                .background(if (allSelected) Color.White else YandexColors.Surface)
+                .border(
+                    width = 0.8.dp,
+                    color = if (allSelected) Color.Transparent else Color.White.copy(alpha = 0.08f),
+                    shape = RoundedCornerShape(50)
+                )
+                .clickable { onSelectSource(null) }
+                .padding(horizontal = 12.dp, vertical = 6.dp)
+        ) {
+            Text(
+                text = "Все источники",
+                color = if (allSelected) Color.Black else YandexColors.TextSecondary,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1
+            )
+        }
+        availableSources.forEach { group ->
+            val isSel = selectedSource == group
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(50))
+                    .background(if (isSel) YandexColors.Yellow else YandexColors.Surface)
+                    .border(
+                        width = 0.8.dp,
+                        color = if (isSel) Color.Transparent else Color.White.copy(alpha = 0.08f),
+                        shape = RoundedCornerShape(50)
+                    )
+                    .clickable { onSelectSource(if (isSel) null else group) }
+                    .padding(horizontal = 12.dp, vertical = 6.dp)
+            ) {
+                Text(
+                    text = group.shortLabel,
+                    color = if (isSel) YandexColors.OnYellow else YandexColors.TextSecondary,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1
+                )
+            }
+        }
+    }
 }
 
 @Composable
@@ -960,9 +1040,13 @@ private fun TopArtistSpotlightCard(
 @Composable
 private fun EmptyWaveCard(
     hasNotificationAccess: Boolean,
+    isTotallyEmpty: Boolean,
+    hasEnabledSources: Boolean,
     onOpenNotificationSettings: () -> Unit,
+    onOpenSettings: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val needsInitialSources = isTotallyEmpty && !hasEnabledSources
     Column(
         modifier = modifier
             .fillMaxWidth()
@@ -992,18 +1076,35 @@ private fun EmptyWaveCard(
                 )
                 Spacer(modifier = Modifier.height(4.dp))
                 Text(
-                    text = "Включи любой трек в Telegram и послушай 20 секунд — статистика и графики появятся сами.",
+                    text = if (needsInitialSources) {
+                        "Выбери в настройках плееры (Telegram, Яндекс Музыка, VK, YouTube и др.), откуда собирать статистику."
+                    } else {
+                        "Включи любой трек в выбранном плеере и послушай 20 секунд — статистика и графики появятся сами."
+                    },
                     style = MaterialTheme.typography.bodyMedium,
                     color = YandexColors.TextSecondary
                 )
+            }
+        }
+        if (needsInitialSources) {
+            Button(
+                onClick = onOpenSettings,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = YandexColors.Yellow,
+                    contentColor = YandexColors.OnYellow
+                ),
+                shape = RoundedCornerShape(50),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text("Выбрать источники в настройках", fontWeight = FontWeight.Bold)
             }
         }
         if (!hasNotificationAccess) {
             Button(
                 onClick = onOpenNotificationSettings,
                 colors = ButtonDefaults.buttonColors(
-                    containerColor = YandexColors.Yellow,
-                    contentColor = YandexColors.OnYellow
+                    containerColor = if (needsInitialSources) YandexColors.SurfaceElevated else YandexColors.Yellow,
+                    contentColor = if (needsInitialSources) YandexColors.TextPrimary else YandexColors.OnYellow
                 ),
                 shape = RoundedCornerShape(50),
                 modifier = Modifier.fillMaxWidth()
@@ -1108,6 +1209,7 @@ private fun CompactWrappedCard(
 private fun RecentEventRow(
     event: ListeningEvent,
     onClick: () -> Unit,
+    onLaunch: () -> Unit,
     onOpenArtist: () -> Unit,
     onDeleteEvent: () -> Unit,
     onDeleteTrack: () -> Unit,
@@ -1117,6 +1219,7 @@ private fun RecentEventRow(
         val fmt = DateTimeFormatter.ofPattern("HH:mm")
         Instant.ofEpochMilli(event.playedAtEpochMs).atZone(ZoneId.systemDefault()).format(fmt)
     }
+    val sourceName = remember(event.sourcePackage) { MediaSources.humanAppName(event.sourcePackage) }
     var showMenu by remember { mutableStateOf(false) }
     var confirmAction by remember { mutableStateOf<String?>(null) } // "track" or "artist"
     val dangerRed = Color(0xFFFF5A5F)
@@ -1151,7 +1254,7 @@ private fun RecentEventRow(
                 overflow = TextOverflow.Ellipsis
             )
             Text(
-                text = "${event.artistsDisplay} • ${event.genre}",
+                text = "${event.artistsDisplay} • $sourceName",
                 color = YandexColors.TextSecondary,
                 fontSize = 12.sp,
                 maxLines = 1,
@@ -1164,9 +1267,25 @@ private fun RecentEventRow(
             color = YandexColors.TextMuted,
             fontSize = 12.sp
         )
+        Spacer(modifier = Modifier.width(4.dp))
         Box(
             modifier = Modifier
-                .size(32.dp)
+                .size(28.dp)
+                .clip(CircleShape)
+                .background(YandexColors.Yellow.copy(alpha = 0.14f))
+                .clickable(onClick = onLaunch),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = "▶",
+                color = YandexColors.Yellow,
+                fontSize = 10.sp,
+                fontWeight = FontWeight.Black
+            )
+        }
+        Box(
+            modifier = Modifier
+                .size(30.dp)
                 .clip(CircleShape)
                 .clickable { showMenu = true },
             contentAlignment = Alignment.Center
@@ -1196,6 +1315,10 @@ private fun RecentEventRow(
             },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    RecentActionItem("▶ Слушать", YandexColors.Yellow) {
+                        showMenu = false
+                        onLaunch()
+                    }
                     RecentActionItem("Открыть трек", YandexColors.TextPrimary) {
                         showMenu = false
                         onClick()

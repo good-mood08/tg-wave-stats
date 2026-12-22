@@ -64,7 +64,8 @@ data class TrackStat(
     val artistImageUrl: String? = null,
     val releaseYear: Int? = null,
     val bpm: Int? = null,
-    val avgCompletionPercent: Int = 0
+    val avgCompletionPercent: Int = 0,
+    val primarySourcePackage: String? = null
 )
 
 data class ReleaseYearStat(
@@ -147,7 +148,8 @@ data class TrackDetailReport(
     val peakDayPeriodLabel: String,
     val dayParts: DayPartsBreakdown,
     val hourlyMinutes: List<Int>,
-    val recentPlays: List<TrackPlayEntry>
+    val recentPlays: List<TrackPlayEntry>,
+    val primarySourcePackage: String? = null
 )
 
 data class MusicPersona(

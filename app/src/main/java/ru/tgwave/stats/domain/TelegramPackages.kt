@@ -32,6 +32,6 @@ object TelegramPackages {
 
     fun humanName(packageName: String?): String {
         if (packageName.isNullOrBlank()) return "Telegram"
-        return knownPackages[packageName.trim().lowercase()] ?: "Telegram"
+        return MediaSources.humanAppName(packageName)
     }
 }

@@ -1,6 +1,7 @@
 package ru.tgwave.stats.ui.wrapped
 
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
@@ -295,7 +296,7 @@ private fun WrappedFluidBackground(
     fallbackTitle: String,
     paused: Boolean = false
 ) {
-    val palette = when (slide) {
+    val rawPalette = when (slide) {
         0 -> Triple(YandexColors.Yellow, YandexColors.WavePink, YandexColors.WaveViolet)
         1 -> Triple(YandexColors.WavePink, YandexColors.Yellow, YandexColors.WaveViolet)
         2 -> Triple(Color(0xFFB8FF3C), YandexColors.WaveCyan, YandexColors.WaveViolet)
@@ -309,6 +310,10 @@ private fun WrappedFluidBackground(
         6 -> Triple(YandexColors.WaveViolet, YandexColors.Yellow, YandexColors.WaveEmerald)
         else -> Triple(YandexColors.Yellow, YandexColors.WavePink, YandexColors.WaveCyan)
     }
+    val pal0 by animateColorAsState(rawPalette.first, tween(520), label = "storyPal0")
+    val pal1 by animateColorAsState(rawPalette.second, tween(520), label = "storyPal1")
+    val pal2 by animateColorAsState(rawPalette.third, tween(520), label = "storyPal2")
+    val palette = Triple(pal0, pal1, pal2)
 
     val watermark = when (slide) {
         0 -> "ИТОГИ"
@@ -324,25 +329,31 @@ private fun WrappedFluidBackground(
     val bgTime = rememberContinuousTimeSec(active = !paused, seedFromWallClock = true)
 
     Box(modifier = Modifier.fillMaxSize()) {
-        if (!backdropUrl.isNullOrBlank()) {
-            ArtworkImage(
-                imageUrl = backdropUrl,
-                fallbackTitle = fallbackTitle,
-                cornerRadius = 0.dp,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .blur(36.dp)
-                    .alpha(0.30f)
-            )
-        } else {
-            Image(
-                painter = painterResource(id = R.drawable.art_vibe_card),
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .alpha(0.22f)
-            )
+        AnimatedContent(
+            targetState = backdropUrl,
+            transitionSpec = { fadeIn(tween(420)) togetherWith fadeOut(tween(420)) },
+            label = "storyBackdropFade"
+        ) { url ->
+            if (!url.isNullOrBlank()) {
+                ArtworkImage(
+                    imageUrl = url,
+                    fallbackTitle = fallbackTitle,
+                    cornerRadius = 0.dp,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .blur(36.dp)
+                        .alpha(0.30f)
+                )
+            } else {
+                Image(
+                    painter = painterResource(id = R.drawable.art_vibe_card),
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .alpha(0.22f)
+                )
+            }
         }
 
         Canvas(modifier = Modifier.fillMaxSize()) {
@@ -1533,7 +1544,7 @@ private fun SlideMusicPersona(report: PeriodReport) {
                                 .border(0.8.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(50))
                         )
                         Text(
-                            text = "TG WAVE",
+                            text = "VOLNA",
                             color = Color.White.copy(alpha = 0.55f),
                             fontSize = 10.sp,
                             fontWeight = FontWeight.Bold,
@@ -1853,7 +1864,7 @@ private fun SlideCollectiblePoster(
                         modifier = Modifier.width(68.dp).height(16.dp)
                     )
                     Text(
-                        text = "ТГ Волна",
+                        text = "Волна",
                         color = secondaryText,
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Bold,

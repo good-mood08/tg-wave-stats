@@ -77,6 +77,10 @@ import ru.tgwave.stats.data.BatchAiPromptHelper
 import ru.tgwave.stats.data.LyricsSearchHit
 import ru.tgwave.stats.domain.GenreMapper
 import ru.tgwave.stats.domain.LiveNowPlaying
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.combinedClickable
+import ru.tgwave.stats.domain.MediaSourceGroup
+import ru.tgwave.stats.domain.MediaSources
 import ru.tgwave.stats.domain.TrackDetailReport
 import ru.tgwave.stats.domain.TrackPlayEntry
 import ru.tgwave.stats.ui.audio.BeatFrame
@@ -114,6 +118,9 @@ fun TrackDetailScreen(
     onRefreshTrackInfo: (primaryArtist: String, title: String) -> Unit = { _, _ -> },
     onOpenTrackRecognition: (TrackDetailReport) -> Unit = {},
     onDeleteTrack: (primaryArtist: String, title: String) -> Unit = { _, _ -> },
+    telegramMusicBot: String = "",
+    onLaunchTrack: (artist: String, title: String, sourcePackage: String?, targetOverride: MediaSourceGroup?) -> Unit = { _, _, _, _ -> },
+    onCopyTrackQuery: (artist: String, title: String) -> Unit = { _, _ -> },
     onBack: () -> Unit,
     onOpenArtist: (String) -> Unit,
     onOpenGenre: (String) -> Unit
@@ -122,6 +129,7 @@ fun TrackDetailScreen(
     var showCassette by remember { mutableStateOf(true) }
     var showEditDialog by remember { mutableStateOf(false) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
+    var showLaunchChooser by remember { mutableStateOf(false) }
 
     val isThisTrackLive = liveNowPlaying != null && run {
         fun norm(s: String) = s.trim().lowercase().replace('ё', 'е')
@@ -528,29 +536,160 @@ fun TrackDetailScreen(
                                     )
                                 }
                             }
+                            if (!detail.primarySourcePackage.isNullOrBlank()) {
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(50))
+                                        .background(Color.White.copy(alpha = 0.09f))
+                                        .padding(horizontal = 12.dp, vertical = 6.dp)
+                                ) {
+                                    Text(
+                                        text = MediaSources.humanAppName(detail.primarySourcePackage),
+                                        color = YandexColors.TextSecondary,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                            }
                         }
 
-                        Button(
-                            onClick = {
-                                onOpenLyrics(
-                                    detail.primaryArtist,
-                                    detail.title,
-                                    effectiveCover,
-                                    if (isThisTrackLive && (liveNowPlaying?.durationMs ?: 0L) > 0L) liveNowPlaying!!.durationMs else effectiveDurMs,
-                                    followLive || isThisTrackLive
-                                )
-                            },
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = YandexColors.Yellow,
-                                contentColor = YandexColors.OnYellow
-                            ),
-                            shape = RoundedCornerShape(50),
-                            modifier = Modifier.fillMaxWidth()
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text("Текст песни", fontWeight = FontWeight.ExtraBold, fontSize = 14.sp)
+                            @OptIn(ExperimentalFoundationApi::class)
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(44.dp)
+                                    .clip(RoundedCornerShape(50))
+                                    .background(YandexColors.Yellow)
+                                    .combinedClickable(
+                                        onClick = {
+                                            onLaunchTrack(
+                                                detail.primaryArtist,
+                                                detail.title,
+                                                detail.primarySourcePackage,
+                                                null
+                                            )
+                                        },
+                                        onLongClick = { showLaunchChooser = true }
+                                    ),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = "▶ Слушать",
+                                    color = YandexColors.OnYellow,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    fontSize = 14.sp,
+                                    maxLines = 1
+                                )
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .size(44.dp)
+                                    .clip(CircleShape)
+                                    .background(Color.White.copy(alpha = 0.14f))
+                                    .clickable { showLaunchChooser = true },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text("▾", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                            }
+                            Button(
+                                onClick = {
+                                    onOpenLyrics(
+                                        detail.primaryArtist,
+                                        detail.title,
+                                        effectiveCover,
+                                        if (isThisTrackLive && (liveNowPlaying?.durationMs ?: 0L) > 0L) liveNowPlaying!!.durationMs else effectiveDurMs,
+                                        followLive || isThisTrackLive
+                                    )
+                                },
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = Color.White.copy(alpha = 0.14f),
+                                    contentColor = Color.White
+                                ),
+                                shape = RoundedCornerShape(50),
+                                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 0.dp),
+                                modifier = Modifier.height(44.dp)
+                            ) {
+                                Text("Текст", fontWeight = FontWeight.Bold, fontSize = 13.sp, maxLines = 1)
+                            }
                         }
                     }
                 }
+            }
+        }
+
+        if (showLaunchChooser) {
+            item {
+                AlertDialog(
+                    onDismissRequest = { showLaunchChooser = false },
+                    containerColor = YandexColors.SurfaceElevated,
+                    title = {
+                        Text(
+                            text = "Где открыть трек?",
+                            color = YandexColors.TextPrimary,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 18.sp
+                        )
+                    },
+                    text = {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            val tgLabel = if (telegramMusicBot.isNotBlank()) {
+                                "Telegram (@$telegramMusicBot)"
+                            } else {
+                                "Telegram (скопировать в буфер)"
+                            }
+                            val choices = listOf(
+                                MediaSourceGroup.TELEGRAM to tgLabel,
+                                MediaSourceGroup.YANDEX_MUSIC to "Яндекс Музыка (поиск)",
+                                MediaSourceGroup.VK_MUSIC to "VK / VK Музыка (поиск)",
+                                MediaSourceGroup.YOUTUBE_MUSIC to "YouTube Music",
+                                MediaSourceGroup.YOUTUBE to "YouTube (поиск)",
+                                MediaSourceGroup.LOCAL_AND_OTHER to "Локальный плеер"
+                            )
+                            choices.forEach { (grp, lbl) ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(YandexColors.Surface)
+                                        .clickable {
+                                            showLaunchChooser = false
+                                            onLaunchTrack(detail.primaryArtist, detail.title, detail.primarySourcePackage, grp)
+                                        }
+                                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(lbl, color = YandexColors.TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                                    Text("›", color = YandexColors.TextMuted, fontSize = 16.sp)
+                                }
+                            }
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(Color.White.copy(alpha = 0.06f))
+                                    .clickable {
+                                        showLaunchChooser = false
+                                        onCopyTrackQuery(detail.primaryArtist, detail.title)
+                                    }
+                                    .padding(horizontal = 14.dp, vertical = 11.dp),
+                                horizontalArrangement = Arrangement.Center
+                            ) {
+                                Text("Скопировать название", color = YandexColors.Yellow, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    },
+                    confirmButton = {
+                        TextButton(onClick = { showLaunchChooser = false }) {
+                            Text("Закрыть", color = YandexColors.Yellow)
+                        }
+                    }
+                )
             }
         }
 
@@ -839,7 +978,7 @@ private fun FixTrackDialog(
                                 lyricsSnippet = snippet.ifBlank { null }
                             )
                             val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                            cm?.setPrimaryClip(ClipData.newPlainText("TG Волна — трек", prompt))
+                            cm?.setPrimaryClip(ClipData.newPlainText("Волна — трек", prompt))
                             aiPromptCopied = true
                         },
                         colors = ButtonDefaults.buttonColors(

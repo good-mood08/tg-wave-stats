@@ -21,6 +21,24 @@
         <package android:name="org.forkgram.messenger" />
         <package android:name="com.shazam.android" />
         <package android:name="com.google.android.googlequicksearchbox" />
+        <package android:name="ru.yandex.music" />
+        <package android:name="com.vkontakte.android" />
+        <package android:name="com.vk.music" />
+        <package android:name="com.uma.musicvk" />
+        <package android:name="com.google.android.apps.youtube.music" />
+        <package android:name="app.revanced.android.apps.youtube.music" />
+        <package android:name="com.google.android.youtube" />
+        <package android:name="app.revanced.android.youtube" />
+        <package android:name="com.spotify.music" />
+        <package android:name="com.miui.player" />
+        <package android:name="com.maxmpz.audioplayer" />
+        <package android:name="in.krosbits.musicolet" />
+        <package android:name="com.aimp.player" />
+        <package android:name="org.videolan.vlc" />
+        <package android:name="com.sec.android.app.music" />
+        <intent>
+            <action android:name="android.media.action.MEDIA_PLAY_FROM_SEARCH" />
+        </intent>
     </queries>
 
     <application

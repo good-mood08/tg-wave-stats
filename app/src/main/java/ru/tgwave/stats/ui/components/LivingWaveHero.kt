@@ -298,7 +298,7 @@ private fun HeroTopBar(
                 color = if (isPlaying) primaryGlow else YandexColors.Yellow
             )
             Text(
-                text = "ТГ Волна",
+                text = "Волна",
                 color = Color.White,
                 fontSize = 17.sp,
                 fontWeight = FontWeight.ExtraBold,

@@ -14,12 +14,15 @@ import ru.tgwave.stats.domain.GenreDetailReport
 import ru.tgwave.stats.domain.GenreMapper
 import ru.tgwave.stats.domain.ListeningEvent
 import ru.tgwave.stats.domain.LiveNowPlaying
+import ru.tgwave.stats.domain.MediaSourceGroup
+import ru.tgwave.stats.domain.MediaSources
 import ru.tgwave.stats.domain.PeriodFilter
 import ru.tgwave.stats.domain.PeriodReport
 import ru.tgwave.stats.domain.StatsCalculator
 import ru.tgwave.stats.domain.TrackDetailReport
 import ru.tgwave.stats.domain.YearMonthKey
 import ru.tgwave.stats.service.BackgroundJobs
+import ru.tgwave.stats.service.TrackLaunchHelper
 import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalTime
@@ -45,6 +48,14 @@ class StatsRepository private constructor(context: Context) {
 
     private val _fuzzyMatchingEnabled = MutableStateFlow(prefs.getBoolean(KEY_FUZZY_MATCHING, true))
     val fuzzyMatchingEnabled: StateFlow<Boolean> = _fuzzyMatchingEnabled.asStateFlow()
+
+    private val _enabledSources = MutableStateFlow(loadEnabledSourcesFromPrefs())
+    val enabledSources: StateFlow<Set<MediaSourceGroup>> = _enabledSources.asStateFlow()
+
+    private val _telegramMusicBot = MutableStateFlow(
+        prefs.getString(KEY_TG_MUSIC_BOT, TrackLaunchHelper.DEFAULT_TG_BOT) ?: TrackLaunchHelper.DEFAULT_TG_BOT
+    )
+    val telegramMusicBot: StateFlow<String> = _telegramMusicBot.asStateFlow()
 
     val aiSettings: StateFlow<AiSettings> = aiResolver.settings
 
@@ -134,6 +145,27 @@ class StatsRepository private constructor(context: Context) {
     fun setFuzzyMatchingEnabled(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_FUZZY_MATCHING, enabled).apply()
         _fuzzyMatchingEnabled.value = enabled
+    }
+
+    private fun loadEnabledSourcesFromPrefs(): Set<MediaSourceGroup> {
+        val raw = prefs.getStringSet(KEY_ENABLED_SOURCES, null) ?: return emptySet()
+        return raw.mapNotNull { MediaSourceGroup.fromId(it) }.toSet()
+    }
+
+    fun toggleMediaSource(group: MediaSourceGroup) {
+        val current = _enabledSources.value.toMutableSet()
+        if (!current.add(group)) {
+            current.remove(group)
+        }
+        prefs.edit().putStringSet(KEY_ENABLED_SOURCES, current.map { it.id }.toSet()).apply()
+        _enabledSources.value = current.toSet()
+        notifyChanged()
+    }
+
+    fun setTelegramMusicBot(rawBot: String) {
+        val cleaned = rawBot.trim().removePrefix("@").substringBefore('?').substringBefore('/').trim()
+        prefs.edit().putString(KEY_TG_MUSIC_BOT, cleaned).apply()
+        _telegramMusicBot.value = cleaned
     }
 
     fun updateAiSettings(settings: AiSettings) {
@@ -533,17 +565,28 @@ class StatsRepository private constructor(context: Context) {
         val report: PeriodReport,
         val recentEvents: List<ListeningEvent>,
         val availableYearMonths: List<YearMonthKey>,
-        val unresolvedTracks: List<UnresolvedTrackItem>
+        val unresolvedTracks: List<UnresolvedTrackItem>,
+        val availableSources: List<MediaSourceGroup>
     )
 
     fun loadDashboardBundle(
         filter: PeriodFilter,
+        sourceFilter: MediaSourceGroup? = null,
         zoneId: ZoneId = ZoneId.systemDefault()
     ): DashboardBundle {
-        val events = db.getAllEvents()
-        val report = StatsCalculator.buildReport(events, filter)
-        val recent = events.take(15)
-        val months = events.map { event ->
+        val allEvents = db.getAllEvents()
+        val allowFuzzy = _fuzzyMatchingEnabled.value
+        val availableSources = MediaSourceGroup.entries.filter { grp ->
+            allEvents.any { ev -> MediaSources.classifyPackage(ev.sourcePackage, allowFuzzy) == grp }
+        }
+        val scopedEvents = if (sourceFilter != null) {
+            allEvents.filter { ev -> MediaSources.classifyPackage(ev.sourcePackage, allowFuzzy) == sourceFilter }
+        } else {
+            allEvents
+        }
+        val report = StatsCalculator.buildReport(scopedEvents, filter)
+        val recent = scopedEvents.take(15)
+        val months = allEvents.map { event ->
             val zdt = Instant.ofEpochMilli(event.playedAtEpochMs).atZone(zoneId)
             YearMonthKey(zdt.year, zdt.monthValue)
         }.distinct()
@@ -552,7 +595,8 @@ class StatsRepository private constructor(context: Context) {
             report = report,
             recentEvents = recent,
             availableYearMonths = months,
-            unresolvedTracks = unresolved
+            unresolvedTracks = unresolved,
+            availableSources = availableSources
         )
     }
 
@@ -615,6 +659,8 @@ class StatsRepository private constructor(context: Context) {
 
     companion object {
         private const val KEY_FUZZY_MATCHING = "fuzzy_tg_packages"
+        private const val KEY_ENABLED_SOURCES = "enabled_media_sources_v1"
+        private const val KEY_TG_MUSIC_BOT = "telegram_music_bot_v1"
         private const val KEY_CATALOG_V5_MIGRATED = "catalog_v8_genius_cascade_migrated"
         private const val KEY_DEDUP_FRAGMENTED_V1 = "dedup_fragmented_v1_done"
 

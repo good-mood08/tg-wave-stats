@@ -728,7 +728,8 @@ object StatsCalculator {
                 nightMinutes = ((hourlyMs[23] + (0..5).sumOf { hourlyMs[it] }) / 60_000.0).roundToInt()
             ),
             hourlyMinutes = hourlyMs.map { (it / 60_000.0).roundToInt() },
-            recentPlays = recentPlays
+            recentPlays = recentPlays,
+            primarySourcePackage = source.maxByOrNull { it.playedAtEpochMs }?.sourcePackage?.takeIf { it.isNotBlank() }
         )
     }
 
@@ -760,7 +761,8 @@ object StatsCalculator {
             artistImageUrl = artistImgUrl,
             releaseYear = releaseYear,
             bpm = bpm,
-            avgCompletionPercent = computeAvgCompletionPercent(group)
+            avgCompletionPercent = computeAvgCompletionPercent(group),
+            primarySourcePackage = group.maxByOrNull { it.playedAtEpochMs }?.sourcePackage?.takeIf { it.isNotBlank() }
         )
     }
 

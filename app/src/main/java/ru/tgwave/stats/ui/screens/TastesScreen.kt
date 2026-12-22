@@ -56,6 +56,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import ru.tgwave.stats.R
 import ru.tgwave.stats.domain.GenreStat
+import ru.tgwave.stats.domain.MediaSourceGroup
 import ru.tgwave.stats.domain.PeriodFilter
 import ru.tgwave.stats.domain.PeriodReport
 import ru.tgwave.stats.ui.MainUiState
@@ -76,6 +77,7 @@ import kotlin.math.roundToInt
 fun TastesScreen(
     state: MainUiState,
     onSelectFilter: (PeriodFilter) -> Unit,
+    onSelectSourceFilter: (MediaSourceGroup?) -> Unit = {},
     onOpenArtist: (String) -> Unit = {},
     onOpenGenre: (String) -> Unit,
     onOpenTrack: (String, String) -> Unit,
@@ -119,6 +121,16 @@ fun TastesScreen(
                 onSelectFilter = onSelectFilter,
                 onOpenMonthPicker = { showMonthPicker = true }
             )
+        }
+
+        if (state.availableSources.size > 1) {
+            item {
+                SourceFilterStrip(
+                    availableSources = state.availableSources,
+                    selectedSource = state.selectedSourceFilter,
+                    onSelectSource = onSelectSourceFilter
+                )
+            }
         }
 
         // Yandex Music-style multi-radial Genre Taste Aura hero card

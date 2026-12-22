@@ -32,8 +32,11 @@ import ru.tgwave.stats.data.StatsRepository
 import ru.tgwave.stats.domain.CleanedTrackResult
 import ru.tgwave.stats.domain.GenreMapper
 import ru.tgwave.stats.domain.LiveNowPlaying
+import ru.tgwave.stats.domain.MediaSourceGroup
+import ru.tgwave.stats.domain.MediaSources
 import ru.tgwave.stats.domain.TelegramMetadataCleaner
 import ru.tgwave.stats.domain.TelegramPackages
+import ru.tgwave.stats.domain.YouTubeFilterVerdict
 import java.io.File
 import java.io.FileOutputStream
 import java.util.Locale
@@ -85,7 +88,9 @@ class TelegramMediaListenerService : NotificationListenerService() {
         var lastKnownPositionMs: Long,
         val initialPositionMs: Long = 0L,
         var baseListenedMs: Long = 0L,
-        var enrichStarted: Boolean = false
+        var enrichStarted: Boolean = false,
+        val requiresCatalogVerification: Boolean = false,
+        var catalogVerified: Boolean = false
     )
 
     private var currentPlayback: TrackedPlayback? = null
@@ -147,9 +152,10 @@ class TelegramMediaListenerService : NotificationListenerService() {
         }
 
         val allowFuzzy = repository.fuzzyMatchingEnabled.value
-        if (!TelegramPackages.isTelegramPackage(pkg, allowFuzzy)) return
+        val enabledGroups = repository.enabledSources.value
+        if (!MediaSources.isPackageEnabled(pkg, enabledGroups, allowFuzzy)) return
 
-        // Zero-drain: ignore ordinary Telegram chat/channel messages that carry no MediaSession token
+        // Zero-drain: ignore ordinary chat/channel messages that carry no MediaSession token
         val token = getMediaToken(notification) ?: return
         if (!registeredControllers.containsKey(token)) {
             val controller = MediaController(this, token)
@@ -162,7 +168,8 @@ class TelegramMediaListenerService : NotificationListenerService() {
         val notification = sbn?.notification ?: return
         val pkg = sbn.packageName ?: return
         val allowFuzzy = repository.fuzzyMatchingEnabled.value
-        if (!TelegramPackages.isTelegramPackage(pkg, allowFuzzy)) return
+        val enabledGroups = repository.enabledSources.value
+        if (!MediaSources.isPackageEnabled(pkg, enabledGroups, allowFuzzy)) return
         if (getMediaToken(notification) == null) return
         refreshSessionsSafely()
     }
@@ -214,16 +221,17 @@ class TelegramMediaListenerService : NotificationListenerService() {
 
     private fun syncControllers(controllers: List<MediaController>) {
         val allowFuzzy = repository.fuzzyMatchingEnabled.value
-        val tgControllers = controllers.filter {
-            TelegramPackages.isTelegramPackage(it.packageName, allowFuzzy)
+        val enabledGroups = repository.enabledSources.value
+        val trackedControllers = controllers.filter {
+            MediaSources.isPackageEnabled(it.packageName, enabledGroups, allowFuzzy)
         }
-        if (tgControllers.isNotEmpty()) {
-            val pkgs = tgControllers.joinToString { it.packageName }
-            logDiagnostic("sessions_${pkgs}_${tgControllers.size}", "Активные сессии ТГ (${tgControllers.size}): $pkgs")
+        if (trackedControllers.isNotEmpty()) {
+            val pkgs = trackedControllers.joinToString { it.packageName }
+            logDiagnostic("sessions_${pkgs}_${trackedControllers.size}", "Активные сессии (${trackedControllers.size}): $pkgs")
         }
-        val activeTokens = tgControllers.map { it.sessionToken }.toSet()
+        val activeTokens = trackedControllers.map { it.sessionToken }.toSet()
 
-        // Unregister gone sessions
+        // Unregister gone or disabled sessions
         val toRemove = registeredControllers.keys.filter { it !in activeTokens }
         for (token in toRemove) {
             unregisterController(token)
@@ -233,16 +241,16 @@ class TelegramMediaListenerService : NotificationListenerService() {
             }
         }
 
-        // Register new Telegram sessions
-        for (controller in tgControllers) {
+        // Register new enabled sessions
+        for (controller in trackedControllers) {
             if (!registeredControllers.containsKey(controller.sessionToken)) {
                 registerController(controller)
             }
         }
 
-        // Pick the playing Telegram controller, or fallback to first available
-        val chosen = tgControllers.firstOrNull { isPlayingState(it.playbackState?.state) }
-            ?: tgControllers.firstOrNull()
+        // Pick the playing controller, or fallback to first available
+        val chosen = trackedControllers.firstOrNull { isPlayingState(it.playbackState?.state) }
+            ?: trackedControllers.firstOrNull()
         if (chosen != null) {
             activeSessionToken = chosen.sessionToken
             evaluateController(chosen)
@@ -376,14 +384,22 @@ class TelegramMediaListenerService : NotificationListenerService() {
         val state = playbackState?.state ?: PlaybackState.STATE_NONE
         val playingNow = isPlayingState(state)
 
+        val allowFuzzy = repository.fuzzyMatchingEnabled.value
+        val enabledGroups = repository.enabledSources.value
+        val sourceGroup = MediaSources.classifyPackage(controller.packageName, allowFuzzy)
+        if (sourceGroup == null || sourceGroup !in enabledGroups) {
+            finalizeCurrentPlayback()
+            return
+        }
+
         val rawTitle = metadata?.getString(MediaMetadata.METADATA_KEY_TITLE)
             ?: metadata?.getString(MediaMetadata.METADATA_KEY_DISPLAY_TITLE)
-        val rawArtist = metadata?.getString(MediaMetadata.METADATA_KEY_ARTIST)
+        var rawArtist = metadata?.getString(MediaMetadata.METADATA_KEY_ARTIST)
             ?: metadata?.getString(MediaMetadata.METADATA_KEY_ALBUM_ARTIST)
             ?: metadata?.getString(MediaMetadata.METADATA_KEY_DISPLAY_SUBTITLE)
         val durationMs = metadata?.getLong(MediaMetadata.METADATA_KEY_DURATION)?.coerceAtLeast(0L) ?: 0L
 
-        if (isTelegramVoiceOrRoundVideo(controller.packageName, playbackState)) {
+        if (sourceGroup == MediaSourceGroup.TELEGRAM && isTelegramVoiceOrRoundVideo(controller.packageName, playbackState)) {
             logDiagnostic(
                 "voice_${controller.packageName}_${rawTitle}_${rawArtist}",
                 "Отсечено (голосовое/кружок, isMusic=false) [${controller.packageName}] raw='$rawArtist' — '$rawTitle'"
@@ -392,7 +408,33 @@ class TelegramMediaListenerService : NotificationListenerService() {
             return
         }
 
-        val cleaned = TelegramMetadataCleaner.clean(rawTitle, rawArtist, durationMs)
+        var effectiveRawTitle = rawTitle
+        var requiresCatalogVerification = false
+        if (sourceGroup == MediaSourceGroup.YOUTUBE_MUSIC) {
+            rawArtist = MediaSources.stripTopicSuffix(rawArtist)
+        } else if (sourceGroup == MediaSourceGroup.YOUTUBE) {
+            when (val verdict = MediaSources.evaluateYouTubeCandidate(rawTitle, rawArtist, durationMs)) {
+                is YouTubeFilterVerdict.Reject -> {
+                    logDiagnostic(
+                        "yt_ign_${rawTitle}_${verdict.reason}",
+                        "YouTube пропуск (${verdict.reason}): '$rawArtist' — '$rawTitle'"
+                    )
+                    finalizeCurrentPlayback()
+                    return
+                }
+                is YouTubeFilterVerdict.AcceptDirect -> {
+                    effectiveRawTitle = verdict.cleanTitle
+                    rawArtist = verdict.cleanArtist
+                }
+                is YouTubeFilterVerdict.NeedsCatalogCheck -> {
+                    effectiveRawTitle = verdict.cleanTitle
+                    rawArtist = verdict.cleanArtist
+                    requiresCatalogVerification = true
+                }
+            }
+        }
+
+        val cleaned = TelegramMetadataCleaner.clean(effectiveRawTitle, rawArtist, durationMs)
         if (cleaned !is CleanedTrackResult.Valid) {
             val reason = (cleaned as? CleanedTrackResult.Ignored)?.reason ?: "unknown"
             logDiagnostic(
@@ -476,6 +518,8 @@ class TelegramMediaListenerService : NotificationListenerService() {
                 releaseYear = ov?.releaseYear,
                 bpm = ov?.bpm,
                 enrichStarted = ov != null && !ov.coverUrl.isNullOrBlank(),
+                requiresCatalogVerification = requiresCatalogVerification && ov == null,
+                catalogVerified = ov != null,
                 playbackStateAnchorPositionMs = rawPos.coerceAtLeast(0L),
                 playbackStateAnchorElapsedMs = anchorElapsed,
                 playbackSpeed = speed,
@@ -484,7 +528,7 @@ class TelegramMediaListenerService : NotificationListenerService() {
                 baseListenedMs = 0L
             )
             currentPlayback = tracked
-            if (isUiObserving) {
+            if (isUiObserving || tracked.requiresCatalogVerification) {
                 triggerPreviewEnrichIfNeeded(tracked)
             }
             updateTickerAndPublish()
@@ -539,6 +583,9 @@ class TelegramMediaListenerService : NotificationListenerService() {
                 }
                 if (preview.bpm != null) {
                     tracked.bpm = preview.bpm
+                }
+                if (preview.isVerified) {
+                    tracked.catalogVerified = true
                 }
                 val resolvedArtist = preview.canonicalArtist
                 val shouldApplyCanonical = !resolvedArtist.isNullOrBlank() &&
@@ -678,6 +725,9 @@ class TelegramMediaListenerService : NotificationListenerService() {
     }
 
     private fun flushOrCommit(tracked: TrackedPlayback, notifyUi: Boolean = isUiObserving) {
+        if (tracked.requiresCatalogVerification && !tracked.catalogVerified) {
+            return
+        }
         val sessionListened = currentAccumulatedMs(tracked)
         val thresholdMs = if (tracked.durationMs in 1L..29_999L) {
             (tracked.durationMs / 3L).coerceAtLeast(5_000L)
@@ -916,6 +966,10 @@ class TelegramMediaListenerService : NotificationListenerService() {
         fun setUiObserving(observing: Boolean) {
             isUiObserving = observing
             activeInstance?.onUiObservingChanged(observing)
+        }
+
+        fun notifySourcesChanged() {
+            activeInstance?.refreshSessionsSafely()
         }
 
         fun seekCurrentPlayback(positionMs: Long): Boolean {

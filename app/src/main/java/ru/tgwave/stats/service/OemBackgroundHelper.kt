@@ -163,7 +163,7 @@ object OemBackgroundHelper {
         val label = runCatching {
             val info = context.applicationInfo
             context.packageManager.getApplicationLabel(info).toString()
-        }.getOrDefault("ТГ Волна")
+        }.getOrDefault("Волна")
 
         val candidates = mutableListOf<Intent>()
         when {

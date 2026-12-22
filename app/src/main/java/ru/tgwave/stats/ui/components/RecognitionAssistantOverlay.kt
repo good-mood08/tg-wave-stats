@@ -256,7 +256,7 @@ private fun SingleTrackAssistantContent(
                                 fontWeight = FontWeight.Bold
                             )
                             Text(
-                                text = "Открой Shazam кнопкой ниже или нажми в Shazam «Поделиться → ТГ Волна». Уведомление тоже подтянется автоматически.",
+                                text = "Открой Shazam кнопкой ниже или нажми в Shazam «Поделиться → Волна». Уведомление тоже подтянется автоматически.",
                                 color = YandexColors.TextSecondary,
                                 fontSize = 12.sp
                             )
@@ -487,7 +487,7 @@ private fun SingleTrackAssistantContent(
                                         lyricsSnippet = snippet.ifBlank { null },
                                         durationSec = durationSec
                                     )
-                                    copyToClipboard(ctx, "TG Волна — трек", prompt)
+                                    copyToClipboard(ctx, "Волна — трек", prompt)
                                     aiPromptCopied = true
                                     aiNote = "Промпт скопирован! Отправь его в любой чат ниже."
                                 },
@@ -744,7 +744,7 @@ private fun BatchPoolAssistantContent(
                     onClick = {
                         onSnapshotPool(items)
                         val prompt = BatchAiPromptHelper.buildPrompt(items, hintsMap.toMap())
-                        copyToClipboard(ctx, "TG Волна — промпт", prompt)
+                        copyToClipboard(ctx, "Волна — промпт", prompt)
                         copiedHint = true
                     },
                     colors = ButtonDefaults.buttonColors(

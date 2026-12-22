@@ -319,11 +319,19 @@ class MainActivity : ComponentActivity() {
                                     onDeleteEvent = viewModel::deleteEvent,
                                     onDeleteTrack = viewModel::deleteTrack,
                                     onDeleteArtist = viewModel::deleteArtist,
+                                    onSelectSourceFilter = viewModel::selectSourceFilter,
+                                    onLaunchTrack = { artist, title, pkg ->
+                                        viewModel.launchTrack(this@MainActivity, artist, title, pkg, null)
+                                    },
                                     onHeroVisibilityChanged = { isHomeHeroVisible = it }
                                 )
                                 AppTab.CHARTS -> ChartsScreen(
                                     state = state,
                                     onSelectFilter = viewModel::selectFilter,
+                                    onSelectSourceFilter = viewModel::selectSourceFilter,
+                                    onLaunchTrack = { artist, title, pkg ->
+                                        viewModel.launchTrack(this@MainActivity, artist, title, pkg, null)
+                                    },
                                     onOpenArtist = viewModel::openArtist,
                                     onOpenGenre = viewModel::openGenre,
                                     onOpenTrack = viewModel::openTrack
@@ -331,6 +339,7 @@ class MainActivity : ComponentActivity() {
                                 AppTab.TASTES -> TastesScreen(
                                     state = state,
                                     onSelectFilter = viewModel::selectFilter,
+                                    onSelectSourceFilter = viewModel::selectSourceFilter,
                                     onOpenArtist = viewModel::openArtist,
                                     onOpenGenre = viewModel::openGenre,
                                     onOpenTrack = viewModel::openTrack,
@@ -347,6 +356,8 @@ class MainActivity : ComponentActivity() {
                                     onOpenMiuiAutostart = ::openMiuiAutostartSettings,
                                     onOpenMiuiBattery = ::openMiuiBatterySettings,
                                     onRequestAudioPermission = requestAudioPermission,
+                                    onToggleMediaSource = viewModel::toggleMediaSource,
+                                    onSetTelegramMusicBot = viewModel::setTelegramMusicBot,
                                     onUpdateAiSettings = viewModel::updateAiSettings,
                                     onApplyBatchAiResponse = viewModel::applyBatchAiResponse,
                                     onSnapshotUnresolvedPool = viewModel::snapshotUnresolvedPool,
@@ -419,6 +430,13 @@ class MainActivity : ComponentActivity() {
                                 )
                             },
                             onDeleteTrack = viewModel::deleteTrack,
+                            telegramMusicBot = state.telegramMusicBot,
+                            onLaunchTrack = { artist, title, pkg, override ->
+                                viewModel.launchTrack(this@MainActivity, artist, title, pkg, override)
+                            },
+                            onCopyTrackQuery = { artist, title ->
+                                viewModel.copyTrackQuery(this@MainActivity, artist, title)
+                            },
                             onBack = viewModel::popDetail,
                             onOpenArtist = viewModel::openArtist,
                             onOpenGenre = viewModel::openGenre
@@ -436,6 +454,9 @@ class MainActivity : ComponentActivity() {
                             onOpenTrack = { artist, title ->
                                 viewModel.closeDateEvents()
                                 viewModel.openTrack(artist, title)
+                            },
+                            onLaunchTrack = { artist, title, pkg ->
+                                viewModel.launchTrack(this@MainActivity, artist, title, pkg, null)
                             },
                             onDeleteEvent = viewModel::deleteEvent,
                             onDismiss = viewModel::closeDateEvents
@@ -602,6 +623,7 @@ private fun DayHistoryExplorerOverlay(
     onSelectWeekday: (Int) -> Unit,
     onOpenToday: () -> Unit,
     onOpenTrack: (String, String) -> Unit,
+    onLaunchTrack: (artist: String, title: String, sourcePackage: String?) -> Unit,
     onDeleteEvent: (Long) -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -1008,6 +1030,23 @@ private fun DayHistoryExplorerOverlay(
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.Bold
                             )
+                            Box(
+                                modifier = Modifier
+                                    .size(28.dp)
+                                    .clip(CircleShape)
+                                    .background(YandexColors.Yellow.copy(alpha = 0.14f))
+                                    .clickable {
+                                        onLaunchTrack(sample.primaryArtist, sample.title, sample.sourcePackage)
+                                    },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = "▶",
+                                    color = YandexColors.Yellow,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Black
+                                )
+                            }
                         }
                     }
                     item {
@@ -1031,7 +1070,7 @@ private fun DayHistoryExplorerOverlay(
                         ) {
                             Text(
                                 text = if (explorer.mode == DayExplorerMode.BY_DATE && explorer.selectedDate == today) {
-                                    "Сегодня пока нет прослушиваний — включи трек в Telegram"
+                                    "Сегодня пока нет прослушиваний — включи трек в выбранном плеере"
                                 } else {
                                     "За этот день записей нет"
                                 },
@@ -1090,7 +1129,25 @@ private fun DayHistoryExplorerOverlay(
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.SemiBold
                             )
-                            Spacer(modifier = Modifier.width(8.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Box(
+                                modifier = Modifier
+                                    .size(26.dp)
+                                    .clip(CircleShape)
+                                    .background(YandexColors.Yellow.copy(alpha = 0.14f))
+                                    .clickable {
+                                        onLaunchTrack(event.primaryArtist, event.title, event.sourcePackage)
+                                    },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = "▶",
+                                    color = YandexColors.Yellow,
+                                    fontSize = 9.sp,
+                                    fontWeight = FontWeight.Black
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(6.dp))
                             Box(
                                 modifier = Modifier
                                     .size(26.dp)
