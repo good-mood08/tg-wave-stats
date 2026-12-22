@@ -1,5 +1,6 @@
 package ru.tgwave.stats.ui.components
 
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -387,18 +388,34 @@ fun YandexBottomBar(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(60.dp)
-                .padding(horizontal = 6.dp),
+                .height(64.dp)
+                .padding(horizontal = 8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
+            val inactiveColor = Color(0xFF7E7E8A)
             listOf(AppTab.WAVE, AppTab.CHARTS, AppTab.TASTES).forEach { tab ->
                 val selected = selectedTab == tab
                 val icon = when (tab) {
-                    AppTab.WAVE -> AppIcons.Wave
-                    AppTab.CHARTS -> AppIcons.Chart
-                    AppTab.TASTES -> AppIcons.Tastes
+                    AppTab.WAVE -> if (selected) AppIcons.WaveFilled else AppIcons.Wave
+                    AppTab.CHARTS -> if (selected) AppIcons.ChartFilled else AppIcons.Chart
+                    AppTab.TASTES -> if (selected) AppIcons.TastesFilled else AppIcons.Tastes
                     AppTab.SETTINGS -> AppIcons.Settings
                 }
+                val capsuleBg by animateColorAsState(
+                    targetValue = if (selected) YandexColors.Yellow.copy(alpha = 0.14f) else Color.Transparent,
+                    animationSpec = tween(200),
+                    label = "navCapsuleBg"
+                )
+                val iconTint by animateColorAsState(
+                    targetValue = if (selected) YandexColors.Yellow else inactiveColor,
+                    animationSpec = tween(200),
+                    label = "navIconTint"
+                )
+                val textTint by animateColorAsState(
+                    targetValue = if (selected) YandexColors.TextPrimary else inactiveColor,
+                    animationSpec = tween(200),
+                    label = "navTextTint"
+                )
                 val interaction = remember { MutableInteractionSource() }
                 Column(
                     modifier = Modifier
@@ -412,16 +429,25 @@ fun YandexBottomBar(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.Center
                 ) {
-                    Icon(
-                        imageVector = icon,
-                        contentDescription = tab.label,
-                        tint = if (selected) YandexColors.Yellow else YandexColors.TextSecondary,
-                        modifier = Modifier.size(22.dp)
-                    )
-                    Spacer(modifier = Modifier.height(4.dp))
+                    Box(
+                        modifier = Modifier
+                            .width(52.dp)
+                            .height(30.dp)
+                            .clip(RoundedCornerShape(50))
+                            .background(capsuleBg),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = icon,
+                            contentDescription = tab.label,
+                            tint = iconTint,
+                            modifier = Modifier.size(21.dp)
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(3.dp))
                     Text(
                         text = tab.label,
-                        color = if (selected) YandexColors.TextPrimary else YandexColors.TextSecondary,
+                        color = textTint,
                         fontSize = 10.sp,
                         fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                         maxLines = 1

@@ -196,6 +196,15 @@ data class CalendarDayStats(
     val nightMinutes: Int
 )
 
+data class SourceStat(
+    val packageName: String,
+    val appName: String,
+    val group: MediaSourceGroup?,
+    val playCount: Int,
+    val listenedMinutes: Int,
+    val sharePercent: Int
+)
+
 data class PeriodReport(
     val periodLabel: String,
     val totalMinutes: Int,
@@ -238,7 +247,8 @@ data class PeriodReport(
     val oldestTrackLabel: String? = null,
     val newestTrackLabel: String? = null,
     val oldestTrack: TrackStat? = null,
-    val newestTrack: TrackStat? = null
+    val newestTrack: TrackStat? = null,
+    val sourceStats: List<SourceStat> = emptyList()
 )
 
 data class YearMonthKey(

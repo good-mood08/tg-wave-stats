@@ -423,6 +423,34 @@ object StatsCalculator {
             "${it.releaseYear} · ${it.artistName} — ${it.title}"
         }
 
+        val totalMsSafe = max(1L, totalMs)
+        val sourceStats = filtered
+            .groupBy { MediaSources.humanAppName(it.sourcePackage) }
+            .entries
+            .map { (appName, group) ->
+                val sMs = group.sumOf { max(it.listenedMs, 0L) }
+                val primaryPkg = group
+                    .groupingBy { it.sourcePackage }
+                    .eachCount()
+                    .maxByOrNull { it.value }
+                    ?.key
+                    .orEmpty()
+                Triple(
+                    sMs,
+                    appName,
+                    SourceStat(
+                        packageName = primaryPkg,
+                        appName = appName,
+                        group = MediaSources.classifyPackage(primaryPkg),
+                        playCount = group.size,
+                        listenedMinutes = (sMs / 60_000.0).roundToInt(),
+                        sharePercent = ((sMs * 100.0) / totalMsSafe).roundToInt().coerceIn(0, 100)
+                    )
+                )
+            }
+            .sortedByDescending { it.first }
+            .map { it.third }
+
         return PeriodReport(
             periodLabel = filterLabel(filter),
             totalMinutes = totalMinutes,
@@ -465,7 +493,8 @@ object StatsCalculator {
             oldestTrackLabel = oldestTrackLabel,
             newestTrackLabel = newestTrackLabel,
             oldestTrack = oldestTrack,
-            newestTrack = newestTrack
+            newestTrack = newestTrack,
+            sourceStats = sourceStats
         )
     }
 

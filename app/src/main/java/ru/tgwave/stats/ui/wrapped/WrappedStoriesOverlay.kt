@@ -84,7 +84,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
 import ru.tgwave.stats.R
+import ru.tgwave.stats.domain.MediaSourceGroup
 import ru.tgwave.stats.domain.PeriodReport
+import ru.tgwave.stats.domain.SourceStat
 import ru.tgwave.stats.share.WrappedPosterStyle
 import ru.tgwave.stats.ui.components.AppIcons
 import ru.tgwave.stats.ui.components.ArtworkImage
@@ -95,7 +97,7 @@ import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
 
-private const val TOTAL_SLIDES = 8
+private const val TOTAL_SLIDES = 9
 private const val SLIDE_DURATION_MS = 6500L
 private val LocalStoryPaused = compositionLocalOf { false }
 
@@ -272,6 +274,7 @@ fun WrappedStoriesOverlay(
                                     3 -> SlideTopFiveInteractive(report)
                                     4 -> SlideMusicColorDna(report)
                                     5 -> SlideBiorhythmFacts(report)
+                                    6 -> SlideFavoritePlayer(report)
                                     else -> SlideMusicPersona(report)
                                 }
                             }
@@ -312,7 +315,8 @@ private fun WrappedFluidBackground(
             YandexColors.WavePink
         )
         5 -> Triple(YandexColors.WaveEmerald, YandexColors.WaveCyan, YandexColors.Yellow)
-        6 -> Triple(YandexColors.WaveViolet, YandexColors.Yellow, YandexColors.WaveEmerald)
+        6 -> Triple(Color(0xFF2AABEE), YandexColors.WaveEmerald, YandexColors.Yellow)
+        7 -> Triple(YandexColors.WaveViolet, YandexColors.Yellow, YandexColors.WaveEmerald)
         else -> Triple(YandexColors.Yellow, YandexColors.WavePink, YandexColors.WaveCyan)
     }
     val pal0 by animateColorAsState(rawPalette.first, tween(520), label = "storyPal0")
@@ -327,7 +331,8 @@ private fun WrappedFluidBackground(
         3 -> "ЧАРТ"
         4 -> "ДНК"
         5 -> "РИТМ"
-        6 -> "ВАЙБ"
+        6 -> "ПЛЕЕР"
+        7 -> "ВАЙБ"
         else -> "ПОСТЕР"
     }
 
@@ -576,7 +581,7 @@ private fun SlideUnpackIntro(report: PeriodReport) {
                     fontSize = 64.sp
                 )
                 Text(
-                    text = "минут на волне в Telegram",
+                    text = "минут на своей волне",
                     color = Color.White,
                     fontSize = 26.sp,
                     lineHeight = 30.sp,
@@ -1657,8 +1662,225 @@ private fun SlideMusicPersona(report: PeriodReport) {
             ) {
                 StoryMetaPill("Топ-3 артиста: ${report.top3ArtistsSharePercent}%")
                 StoryMetaPill("Новых артистов: ${report.newArtistsCount}")
+                report.sourceStats.firstOrNull()?.let {
+                    StoryMetaPill("Плеер #1: ${it.appName}")
+                }
                 report.averageReleaseYear?.let {
                     StoryMetaPill("Эпоха: $it г.")
+                }
+            }
+        }
+    }
+}
+
+private fun sourceAccentColor(group: MediaSourceGroup?): Color = when (group) {
+    MediaSourceGroup.TELEGRAM -> Color(0xFF2AABEE)
+    MediaSourceGroup.YANDEX_MUSIC -> YandexColors.Yellow
+    MediaSourceGroup.VK_MUSIC -> Color(0xFF3A8BFF)
+    MediaSourceGroup.YOUTUBE_MUSIC -> YandexColors.WavePink
+    MediaSourceGroup.YOUTUBE -> Color(0xFFFF4D4F)
+    MediaSourceGroup.LOCAL_AND_OTHER -> YandexColors.WaveEmerald
+    null -> YandexColors.Yellow
+}
+
+@Composable
+private fun SlideFavoritePlayer(report: PeriodReport) {
+    val sources = report.sourceStats
+    val top = sources.firstOrNull()
+    val accent = sourceAccentColor(top?.group)
+    val signalTime = rememberContinuousTimeSec(
+        active = !LocalStoryPaused.current,
+        seedFromWallClock = true,
+        targetFps = 18
+    )
+
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(16.dp)
+    ) {
+        StaggeredReveal(delayMs = 0) {
+            YandexStickerBadge(
+                text = "ЛЮБИМЫЙ ПЛЕЕР",
+                bgColor = accent,
+                textColor = if (accent == YandexColors.Yellow || accent == YandexColors.WaveEmerald) YandexColors.OnYellow else Color.White,
+                rotationDeg = -2.0f
+            )
+        }
+
+        if (top == null) {
+            StaggeredReveal(delayMs = 80) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(24.dp))
+                        .background(Color(0xD814141E))
+                        .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(24.dp))
+                        .padding(22.dp)
+                ) {
+                    Text(
+                        text = "Послушай пару треков, чтобы увидеть, где звучит твоя музыка.",
+                        color = Color.White,
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+            return@Column
+        }
+
+        StaggeredReveal(delayMs = 80) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(26.dp))
+                    .background(Color(0xDC12121B))
+                    .border(1.4.dp, accent.copy(alpha = 0.58f), RoundedCornerShape(26.dp))
+                    .padding(20.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    // Animated radio signal rings emblem
+                    Box(
+                        modifier = Modifier
+                            .size(52.dp)
+                            .clip(CircleShape)
+                            .background(accent.copy(alpha = 0.16f))
+                            .border(1.dp, accent.copy(alpha = 0.45f), CircleShape),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Canvas(modifier = Modifier.size(34.dp)) {
+                            val cx = size.width / 2f
+                            val cy = size.height / 2f
+                            val p = signalTime.value * 1.4f
+                            for (i in 1..2) {
+                                val phase = ((p + i * 0.5f) % 1f)
+                                val r = size.minDimension * (0.20f + 0.30f * phase)
+                                drawCircle(
+                                    color = accent.copy(alpha = (1f - phase) * 0.72f),
+                                    radius = r,
+                                    center = Offset(cx, cy),
+                                    style = Stroke(width = 1.8.dp.toPx())
+                                )
+                            }
+                            drawCircle(
+                                color = accent,
+                                radius = 4.2.dp.toPx(),
+                                center = Offset(cx, cy)
+                            )
+                        }
+                    }
+
+                    AnimatedCounterText(
+                        targetValue = top.sharePercent,
+                        suffix = "%",
+                        color = accent,
+                        fontSize = 44.sp
+                    )
+                }
+
+                Text(
+                    text = top.appName,
+                    color = Color.White,
+                    fontSize = 30.sp,
+                    lineHeight = 34.sp,
+                    fontWeight = FontWeight.Black,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+
+                Text(
+                    text = "${top.listenedMinutes} мин · ${top.playCount} прослушиваний",
+                    color = Color.White.copy(alpha = 0.88f),
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum")
+                )
+
+                Text(
+                    text = if (sources.size == 1) {
+                        "100% верность одной площадке в этом периоде"
+                    } else {
+                        "Главный выбор среди ${sources.size} плееров"
+                    },
+                    color = YandexColors.TextSecondary,
+                    fontSize = 13.sp,
+                    lineHeight = 18.sp
+                )
+            }
+        }
+
+        if (sources.size > 1) {
+            StaggeredReveal(delayMs = 170) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(22.dp))
+                        .background(Color(0xC8111118))
+                        .border(0.9.dp, Color.White.copy(alpha = 0.10f), RoundedCornerShape(22.dp))
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    // Segmented horizontal distribution bar
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(10.dp)
+                            .clip(RoundedCornerShape(50)),
+                        horizontalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        sources.take(5).forEach { src ->
+                            val w = src.sharePercent.coerceAtLeast(3).toFloat()
+                            Box(
+                                modifier = Modifier
+                                    .weight(w)
+                                    .fillMaxHeight()
+                                    .clip(RoundedCornerShape(50))
+                                    .background(sourceAccentColor(src.group))
+                            )
+                        }
+                    }
+
+                    sources.take(4).forEach { src ->
+                        val srcCol = sourceAccentColor(src.group)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(9.dp)
+                                    .clip(CircleShape)
+                                    .background(srcCol)
+                            )
+                            Text(
+                                text = src.appName,
+                                color = Color.White,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Text(
+                                text = "${src.listenedMinutes} мин",
+                                color = YandexColors.TextSecondary,
+                                fontSize = 12.sp,
+                                style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum")
+                            )
+                            Text(
+                                text = "${src.sharePercent}%",
+                                color = srcCol,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum")
+                            )
+                        }
+                    }
                 }
             }
         }
