@@ -10,6 +10,7 @@ local.properties
 *.jks
 *.keystore
 keystore.properties
+rustore_assets/
 captures/
 .externalNativeBuild/
 .cxx/
