@@ -37,7 +37,7 @@
 
 ## 5. Изменения политики
 Актуальная версия настоящей политики всегда доступна по ссылке:  
-https://github.com/good-mood08/volna-stats/blob/main/PRIVACY_POLICY.md
+https://github.com/good-mood08/volna-stats/blob/rustore/PRIVACY_POLICY.md
 
 По любым вопросам конфиденциальности свяжитесь с разработчиком через Issues в репозитории:  
 https://github.com/good-mood08/volna-stats/issues
