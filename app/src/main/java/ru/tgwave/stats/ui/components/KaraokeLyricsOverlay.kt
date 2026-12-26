@@ -883,7 +883,8 @@ private fun InterludeCountdown(remainingMs: Long) {
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .height(56.dp),
+            .height(74.dp)
+            .padding(vertical = 8.dp),
         contentAlignment = Alignment.Center
     ) {
         AnimatedContent(
@@ -895,27 +896,20 @@ private fun InterludeCountdown(remainingMs: Long) {
             label = "ymInterlude"
         ) { digit ->
             if (digit == 0) {
-                val infinite = rememberInfiniteTransition(label = "ymInterludeDots")
+                val waveTime = rememberContinuousTimeSec(active = true, targetFps = 30)
                 Row(
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(13.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     for (i in 0 until 4) {
-                        val wave by infinite.animateFloat(
-                            initialValue = 0f,
-                            targetValue = 1f,
-                            animationSpec = infiniteRepeatable(
-                                animation = tween(640, delayMillis = i * 150),
-                                repeatMode = RepeatMode.Reverse
-                            ),
-                            label = "ymDot$i"
-                        )
                         Box(
                             modifier = Modifier
                                 .size(10.dp)
                                 .graphicsLayer {
-                                    alpha = 0.24f + wave * 0.48f
-                                    translationY = -wave * 3.dp.toPx()
+                                    val phase = waveTime.value * 4.0f
+                                    val s = (sin((phase - i * 0.85f).toDouble()).toFloat() + 1f) * 0.5f
+                                    alpha = 0.24f + s * 0.54f
+                                    translationY = -s * 4.dp.toPx()
                                 }
                                 .clip(CircleShape)
                                 .background(Color.White)
@@ -980,7 +974,7 @@ private fun SyncedLyricsList(
     LazyColumn(
         state = listState,
         contentPadding = PaddingValues(start = 26.dp, end = 26.dp, top = 112.dp, bottom = 220.dp),
-        verticalArrangement = Arrangement.spacedBy(24.dp),
+        verticalArrangement = Arrangement.spacedBy(30.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         modifier = Modifier
             .fillMaxSize()
@@ -999,7 +993,12 @@ private fun SyncedLyricsList(
             }
     ) {
         if (showIntroCountdown) {
-            item(key = "intro_countdown") { InterludeCountdown(remainingMs = introRemainingMs) }
+            item(key = "intro_countdown") {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    InterludeCountdown(remainingMs = introRemainingMs)
+                    Spacer(modifier = Modifier.height(10.dp))
+                }
+            }
         }
         itemsIndexed(
             items = lines,
@@ -1112,7 +1111,7 @@ private fun SyncedLyricsList(
                     )
                 }
                 if (showBreakCountdown) {
-                    Spacer(modifier = Modifier.height(10.dp))
+                    Spacer(modifier = Modifier.height(18.dp))
                     InterludeCountdown(remainingMs = breakRemainingMs)
                 }
             }
@@ -1303,7 +1302,7 @@ private fun PlainLyricsList(
     LazyColumn(
         state = listState,
         contentPadding = PaddingValues(horizontal = 24.dp, vertical = 28.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
         modifier = Modifier
             .fillMaxSize()
             .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
@@ -1323,7 +1322,7 @@ private fun PlainLyricsList(
         itemsIndexed(lines) { idx, line ->
             val isSectionHeader = line.startsWith("[") && line.endsWith("]") && line.length in 3..48
             if (line.isBlank()) {
-                Spacer(modifier = Modifier.height(12.dp))
+                Spacer(modifier = Modifier.height(24.dp))
             } else if (isSectionHeader) {
                 Text(
                     text = line.removePrefix("[").removeSuffix("]").trim(),
@@ -1331,7 +1330,7 @@ private fun PlainLyricsList(
                     fontSize = 12.sp,
                     fontWeight = FontWeight.Bold,
                     letterSpacing = 0.8.sp,
-                    modifier = Modifier.padding(top = 14.dp, bottom = 2.dp)
+                    modifier = Modifier.padding(top = 24.dp, bottom = 6.dp)
                 )
             } else {
                 val isSelected = quoteMode && selectedIndices.contains(idx)

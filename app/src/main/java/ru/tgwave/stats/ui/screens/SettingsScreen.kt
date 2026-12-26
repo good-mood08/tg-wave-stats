@@ -113,8 +113,8 @@ fun SettingsScreen(
             .background(YandexColors.Background)
             .statusBarsPadding()
             .navigationBarsPadding(),
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
         // Header
         item {
@@ -153,7 +153,7 @@ fun SettingsScreen(
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(22.dp))
                     .background(YandexColors.Surface)
-                    .padding(horizontal = 16.dp, vertical = 14.dp)
+                    .padding(horizontal = 18.dp, vertical = 16.dp)
             ) {
                 Text(
                     text = "Плеер и караоке",
@@ -302,7 +302,7 @@ fun SettingsScreen(
                 // Row 2: Бот для запуска в Telegram (accordion)
                 val showBotRow = MediaSourceGroup.TELEGRAM in state.enabledSources || state.enabledSources.isEmpty()
                 if (showBotRow) {
-                    HorizontalDivider(thickness = 0.6.dp, color = dividerColor, modifier = Modifier.padding(vertical = 4.dp))
+                    HorizontalDivider(thickness = 0.6.dp, color = dividerColor, modifier = Modifier.padding(vertical = 8.dp))
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -404,7 +404,7 @@ fun SettingsScreen(
                 }
 
                 // Row 3: Подсветка по слогам (fixed badge on dedicated line!)
-                HorizontalDivider(thickness = 0.6.dp, color = dividerColor, modifier = Modifier.padding(vertical = 4.dp))
+                HorizontalDivider(thickness = 0.6.dp, color = dividerColor, modifier = Modifier.padding(vertical = 8.dp))
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -468,7 +468,7 @@ fun SettingsScreen(
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(22.dp))
                     .background(YandexColors.Surface)
-                    .padding(horizontal = 16.dp, vertical = 14.dp)
+                    .padding(horizontal = 18.dp, vertical = 16.dp)
             ) {
                 Row(
                     modifier = Modifier
@@ -650,7 +650,7 @@ fun SettingsScreen(
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(22.dp))
                     .background(YandexColors.Surface)
-                    .padding(horizontal = 16.dp, vertical = 14.dp)
+                    .padding(horizontal = 18.dp, vertical = 16.dp)
             ) {
                 Text(
                     text = "Данные и экспорт",
@@ -714,7 +714,7 @@ fun SettingsScreen(
                     }
                 }
 
-                HorizontalDivider(thickness = 0.6.dp, color = dividerColor, modifier = Modifier.padding(vertical = 4.dp))
+                HorizontalDivider(thickness = 0.6.dp, color = dividerColor, modifier = Modifier.padding(vertical = 8.dp))
 
                 // Row 2: HD-обложки и годы выпуска
                 Row(
@@ -758,7 +758,7 @@ fun SettingsScreen(
                     }
                 }
 
-                HorizontalDivider(thickness = 0.6.dp, color = dividerColor, modifier = Modifier.padding(vertical = 4.dp))
+                HorizontalDivider(thickness = 0.6.dp, color = dividerColor, modifier = Modifier.padding(vertical = 8.dp))
 
                 // Row 3: Выгрузить статистику (accordion)
                 Row(
@@ -842,7 +842,7 @@ fun SettingsScreen(
                     }
                 }
 
-                HorizontalDivider(thickness = 0.6.dp, color = dividerColor, modifier = Modifier.padding(vertical = 4.dp))
+                HorizontalDivider(thickness = 0.6.dp, color = dividerColor, modifier = Modifier.padding(vertical = 8.dp))
 
                 // Row 4: Очистить историю
                 Row(
@@ -890,7 +890,7 @@ fun SettingsScreen(
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(22.dp))
                     .background(YandexColors.Surface)
-                    .padding(horizontal = 16.dp, vertical = 14.dp)
+                    .padding(horizontal = 18.dp, vertical = 16.dp)
             ) {
                 Text(
                     text = "О приложении",
