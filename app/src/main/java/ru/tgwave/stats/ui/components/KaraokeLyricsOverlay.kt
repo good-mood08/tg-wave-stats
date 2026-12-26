@@ -1340,8 +1340,8 @@ private fun PlainLyricsList(
 
     LazyColumn(
         state = listState,
-        contentPadding = PaddingValues(horizontal = 18.dp, vertical = 24.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
+        contentPadding = PaddingValues(horizontal = 24.dp, vertical = 28.dp),
+        verticalArrangement = Arrangement.spacedBy(26.dp),
         modifier = Modifier
             .fillMaxSize()
             .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
@@ -1360,18 +1360,13 @@ private fun PlainLyricsList(
     ) {
         itemsIndexed(blocks) { _, block ->
             Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(18.dp))
-                    .background(Color.White.copy(alpha = 0.055f))
-                    .border(0.7.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(18.dp))
-                    .padding(horizontal = 18.dp, vertical = 14.dp),
-                verticalArrangement = Arrangement.spacedBy(7.dp)
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 if (!block.header.isNullOrBlank()) {
                     Text(
                         text = block.header,
-                        color = YandexColors.Yellow.copy(alpha = 0.78f),
+                        color = YandexColors.Yellow.copy(alpha = 0.72f),
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Bold,
                         letterSpacing = 0.8.sp,
@@ -1408,8 +1403,8 @@ private fun PlainLyricsList(
                                 quoteMode -> Color.White.copy(alpha = 0.48f)
                                 else -> Color.White.copy(alpha = 0.92f)
                             },
-                            fontSize = 18.sp,
-                            lineHeight = 25.sp,
+                            fontSize = 19.sp,
+                            lineHeight = 27.sp,
                             fontWeight = if (isSelected) FontWeight.ExtraBold else FontWeight.SemiBold
                         )
                         if (ruLine != null) {

@@ -558,27 +558,22 @@ fun TrackDetailScreen(
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Button(
-                                onClick = {
-                                    onOpenLyrics(
-                                        detail.primaryArtist,
-                                        detail.title,
-                                        effectiveCover,
-                                        if (isThisTrackLive && (liveNowPlaying?.durationMs ?: 0L) > 0L) liveNowPlaying!!.durationMs else effectiveDurMs,
-                                        followLive || isThisTrackLive
-                                    )
-                                },
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = YandexColors.Yellow,
-                                    contentColor = YandexColors.OnYellow
-                                ),
-                                shape = RoundedCornerShape(50),
-                                contentPadding = PaddingValues(horizontal = 18.dp, vertical = 0.dp),
+                            Box(
                                 modifier = Modifier
                                     .weight(1.15f)
                                     .height(46.dp)
+                                    .clip(RoundedCornerShape(50))
+                                    .background(YandexColors.Yellow)
+                                    .clickable { showLaunchChooser = true },
+                                contentAlignment = Alignment.Center
                             ) {
-                                Text("Текст", fontWeight = FontWeight.ExtraBold, fontSize = 14.sp, maxLines = 1)
+                                Text(
+                                    text = "▶ Слушать",
+                                    color = YandexColors.OnYellow,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    fontSize = 14.sp,
+                                    maxLines = 1
+                                )
                             }
                             Box(
                                 modifier = Modifier
@@ -587,11 +582,19 @@ fun TrackDetailScreen(
                                     .clip(RoundedCornerShape(50))
                                     .background(Color.White.copy(alpha = 0.13f))
                                     .border(0.8.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(50))
-                                    .clickable { showLaunchChooser = true },
+                                    .clickable {
+                                        onOpenLyrics(
+                                            detail.primaryArtist,
+                                            detail.title,
+                                            effectiveCover,
+                                            if (isThisTrackLive && (liveNowPlaying?.durationMs ?: 0L) > 0L) liveNowPlaying!!.durationMs else effectiveDurMs,
+                                            followLive || isThisTrackLive
+                                        )
+                                    },
                                 contentAlignment = Alignment.Center
                             ) {
                                 Text(
-                                    text = "▶ Слушать",
+                                    text = "Текст",
                                     color = Color.White,
                                     fontWeight = FontWeight.Bold,
                                     fontSize = 14.sp,
