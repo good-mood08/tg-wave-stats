@@ -1287,6 +1287,44 @@ private fun WordSyncedLyricText(
     )
 }
 
+private data class PlainLyricEntry(val origIdx: Int, val text: String)
+private data class PlainLyricBlock(val header: String?, val entries: List<PlainLyricEntry>)
+
+private fun groupPlainLyricsIntoBlocks(lines: List<String>): List<PlainLyricBlock> {
+    val blocks = mutableListOf<PlainLyricBlock>()
+    var curHeader: String? = null
+    var curEntries = mutableListOf<PlainLyricEntry>()
+
+    fun flush() {
+        if (curEntries.isNotEmpty()) {
+            if (curEntries.size >= 8) {
+                curEntries.chunked(4).forEachIndexed { cIdx, chunk ->
+                    blocks.add(PlainLyricBlock(header = if (cIdx == 0) curHeader else null, entries = chunk))
+                }
+            } else {
+                blocks.add(PlainLyricBlock(header = curHeader, entries = curEntries.toList()))
+            }
+            curHeader = null
+            curEntries = mutableListOf()
+        }
+    }
+
+    lines.forEachIndexed { idx, raw ->
+        val trimmed = raw.trim()
+        val isSection = trimmed.startsWith("[") && trimmed.endsWith("]") && trimmed.length in 3..48
+        when {
+            trimmed.isBlank() -> flush()
+            isSection -> {
+                flush()
+                curHeader = trimmed.removePrefix("[").removeSuffix("]").trim()
+            }
+            else -> curEntries.add(PlainLyricEntry(idx, trimmed))
+        }
+    }
+    flush()
+    return blocks
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun PlainLyricsList(
@@ -1298,11 +1336,12 @@ private fun PlainLyricsList(
     onToggleQuoteIndex: (Int) -> Unit
 ) {
     val listState = rememberLazyListState()
+    val blocks = remember(lines) { groupPlainLyricsIntoBlocks(lines) }
 
     LazyColumn(
         state = listState,
-        contentPadding = PaddingValues(horizontal = 24.dp, vertical = 28.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
+        contentPadding = PaddingValues(horizontal = 18.dp, vertical = 24.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
         modifier = Modifier
             .fillMaxSize()
             .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
@@ -1319,62 +1358,70 @@ private fun PlainLyricsList(
                 )
             }
     ) {
-        itemsIndexed(lines) { idx, line ->
-            val isSectionHeader = line.startsWith("[") && line.endsWith("]") && line.length in 3..48
-            if (line.isBlank()) {
-                Spacer(modifier = Modifier.height(24.dp))
-            } else if (isSectionHeader) {
-                Text(
-                    text = line.removePrefix("[").removeSuffix("]").trim(),
-                    color = YandexColors.Yellow.copy(alpha = 0.72f),
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Bold,
-                    letterSpacing = 0.8.sp,
-                    modifier = Modifier.padding(top = 24.dp, bottom = 6.dp)
-                )
-            } else {
-                val isSelected = quoteMode && selectedIndices.contains(idx)
-                val ruLine = translatedLines?.getOrNull(idx)?.trim()
-                    ?.takeIf { it.isNotBlank() && !it.equals(line.trim(), ignoreCase = true) }
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .then(
-                            if (isSelected) {
-                                Modifier
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(YandexColors.Yellow.copy(alpha = 0.18f))
-                                    .border(1.dp, YandexColors.Yellow, RoundedCornerShape(10.dp))
-                                    .padding(horizontal = 10.dp, vertical = 4.dp)
-                            } else Modifier
-                        )
-                        .combinedClickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null,
-                            onClick = { if (quoteMode) onToggleQuoteIndex(idx) },
-                            onLongClick = { onEnterQuoteMode(idx) }
-                        )
-                ) {
+        itemsIndexed(blocks) { _, block ->
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(Color.White.copy(alpha = 0.055f))
+                    .border(0.7.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(18.dp))
+                    .padding(horizontal = 18.dp, vertical = 14.dp),
+                verticalArrangement = Arrangement.spacedBy(7.dp)
+            ) {
+                if (!block.header.isNullOrBlank()) {
                     Text(
-                        text = line,
-                        color = when {
-                            isSelected -> Color.White
-                            quoteMode -> Color.White.copy(alpha = 0.48f)
-                            else -> Color.White.copy(alpha = 0.90f)
-                        },
-                        fontSize = 19.sp,
-                        lineHeight = 27.sp,
-                        fontWeight = if (isSelected) FontWeight.ExtraBold else FontWeight.SemiBold
+                        text = block.header,
+                        color = YandexColors.Yellow.copy(alpha = 0.78f),
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 0.8.sp,
+                        modifier = Modifier.padding(bottom = 2.dp)
                     )
-                    if (ruLine != null) {
+                }
+                block.entries.forEach { entry ->
+                    val isSelected = quoteMode && selectedIndices.contains(entry.origIdx)
+                    val ruLine = translatedLines?.getOrNull(entry.origIdx)?.trim()
+                        ?.takeIf { it.isNotBlank() && !it.equals(entry.text.trim(), ignoreCase = true) }
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .then(
+                                if (isSelected) {
+                                    Modifier
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(YandexColors.Yellow.copy(alpha = 0.18f))
+                                        .border(1.dp, YandexColors.Yellow, RoundedCornerShape(10.dp))
+                                        .padding(horizontal = 10.dp, vertical = 4.dp)
+                                } else Modifier
+                            )
+                            .combinedClickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null,
+                                onClick = { if (quoteMode) onToggleQuoteIndex(entry.origIdx) },
+                                onLongClick = { onEnterQuoteMode(entry.origIdx) }
+                            )
+                    ) {
                         Text(
-                            text = ruLine,
-                            color = Color.White.copy(alpha = 0.56f),
-                            fontSize = 14.sp,
-                            lineHeight = 20.sp,
-                            fontWeight = FontWeight.Medium,
-                            modifier = Modifier.padding(top = 3.dp)
+                            text = entry.text,
+                            color = when {
+                                isSelected -> Color.White
+                                quoteMode -> Color.White.copy(alpha = 0.48f)
+                                else -> Color.White.copy(alpha = 0.92f)
+                            },
+                            fontSize = 18.sp,
+                            lineHeight = 25.sp,
+                            fontWeight = if (isSelected) FontWeight.ExtraBold else FontWeight.SemiBold
                         )
+                        if (ruLine != null) {
+                            Text(
+                                text = ruLine,
+                                color = Color.White.copy(alpha = 0.56f),
+                                fontSize = 14.sp,
+                                lineHeight = 19.sp,
+                                fontWeight = FontWeight.Medium,
+                                modifier = Modifier.padding(top = 3.dp)
+                            )
+                        }
                     }
                 }
             }
