@@ -67,8 +67,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import ru.tgwave.stats.data.AppUpdateState
@@ -600,11 +606,8 @@ class MainActivity : ComponentActivity() {
                                         .heightIn(max = 280.dp)
                                         .verticalScroll(rememberScrollState())
                                 ) {
-                                    Text(
-                                        text = dialogInfo.releaseNotes.ifBlank { "Новые улучшения и исправления." },
-                                        color = YandexColors.TextSecondary,
-                                        fontSize = 13.sp,
-                                        lineHeight = 19.sp
+                                    ReleaseNotesMarkdown(
+                                        markdown = dialogInfo.releaseNotes.ifBlank { "Новые улучшения и исправления." }
                                     )
                                     if (updState is AppUpdateState.Downloading) {
                                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -1301,5 +1304,152 @@ private fun DayHistoryExplorerOverlay(
                 }
             }
         }
+    }
+}
+
+@androidx.compose.runtime.Composable
+private fun ReleaseNotesMarkdown(markdown: String) {
+    val headingRegex = Regex("^#{1,6}\\s+(.*)$")
+    val bulletRegex = Regex("^[-*•]\\s+(.*)$")
+    val quoteRegex = Regex("^>\\s?(.*)$")
+
+    val lines = remember(markdown) {
+        markdown.replace("\r\n", "\n").lines()
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+        var prevBlank = true
+        for (rawLine in lines) {
+            val trimmed = rawLine.trim()
+            if (trimmed.isEmpty()) {
+                if (!prevBlank) {
+                    Spacer(modifier = Modifier.height(2.dp))
+                    prevBlank = true
+                }
+                continue
+            }
+            prevBlank = false
+
+            val headingMatch = headingRegex.find(trimmed)
+            val bulletMatch = bulletRegex.find(trimmed)
+            val quoteMatch = quoteRegex.find(trimmed)
+
+            when {
+                headingMatch != null -> {
+                    Text(
+                        text = parseInlineMarkdown(headingMatch.groupValues[1].trim()),
+                        color = YandexColors.TextPrimary,
+                        fontSize = 14.sp,
+                        lineHeight = 19.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        modifier = Modifier.padding(top = 4.dp)
+                    )
+                }
+                bulletMatch != null -> {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.Top,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = "•",
+                            color = YandexColors.Yellow,
+                            fontSize = 13.sp,
+                            lineHeight = 19.sp,
+                            fontWeight = FontWeight.Black
+                        )
+                        Text(
+                            text = parseInlineMarkdown(bulletMatch.groupValues[1].trim()),
+                            color = YandexColors.TextSecondary,
+                            fontSize = 13.sp,
+                            lineHeight = 19.sp,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+                quoteMatch != null -> {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(Color.White.copy(alpha = 0.06f))
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.Top
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .width(2.5.dp)
+                                .height(16.dp)
+                                .clip(RoundedCornerShape(50))
+                                .background(YandexColors.Yellow)
+                        )
+                        Text(
+                            text = parseInlineMarkdown(quoteMatch.groupValues[1].trim()),
+                            color = YandexColors.TextPrimary.copy(alpha = 0.88f),
+                            fontSize = 12.sp,
+                            lineHeight = 17.sp,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+                else -> {
+                    Text(
+                        text = parseInlineMarkdown(trimmed),
+                        color = YandexColors.TextSecondary,
+                        fontSize = 13.sp,
+                        lineHeight = 19.sp
+                    )
+                }
+            }
+        }
+    }
+}
+
+private val inlineMarkdownTokenRegex = Regex(
+    "\\[([^\\]]+)]\\(([^)]+)\\)|`([^`]+)`|\\*\\*([^*]+)\\*\\*|__([^_]+)__|\\*([^*]+)\\*"
+)
+
+private fun parseInlineMarkdown(raw: String): AnnotatedString = buildAnnotatedString {
+    var cursor = 0
+    for (match in inlineMarkdownTokenRegex.findAll(raw)) {
+        if (match.range.first > cursor) {
+            append(raw.substring(cursor, match.range.first))
+        }
+        val linkLabel = match.groupValues[1]
+        val codeText = match.groupValues[3]
+        val boldStar = match.groupValues[4]
+        val boldUnder = match.groupValues[5]
+        val italicText = match.groupValues[6]
+
+        when {
+            linkLabel.isNotEmpty() -> withStyle(SpanStyle(color = YandexColors.Yellow, fontWeight = FontWeight.Medium)) {
+                append(linkLabel)
+            }
+            codeText.isNotEmpty() -> withStyle(
+                SpanStyle(
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 12.sp,
+                    color = YandexColors.Yellow,
+                    background = Color.White.copy(alpha = 0.09f)
+                )
+            ) {
+                append(codeText)
+            }
+            boldStar.isNotEmpty() -> withStyle(SpanStyle(fontWeight = FontWeight.Bold, color = YandexColors.TextPrimary)) {
+                append(boldStar)
+            }
+            boldUnder.isNotEmpty() -> withStyle(SpanStyle(fontWeight = FontWeight.Bold, color = YandexColors.TextPrimary)) {
+                append(boldUnder)
+            }
+            italicText.isNotEmpty() -> withStyle(SpanStyle(fontStyle = FontStyle.Italic)) {
+                append(italicText)
+            }
+            else -> append(match.value)
+        }
+        cursor = match.range.last + 1
+    }
+    if (cursor < raw.length) {
+        append(raw.substring(cursor))
     }
 }

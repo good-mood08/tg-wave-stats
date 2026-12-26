@@ -23,8 +23,8 @@ android {
         applicationId = "ru.tgwave.stats"
         minSdk = 26
         targetSdk = 37
-        versionCode = 10
-        versionName = "2.2.0"
+        versionCode = 11
+        versionName = "2.2.1"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
