@@ -22,6 +22,8 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -575,10 +577,6 @@ fun KaraokeLyricsOverlay(
                         shownLyrics != null && shownLyrics.plainLines.isNotEmpty() -> {
                             PlainLyricsList(
                                 lines = shownLyrics.plainLines,
-                                currentPosMs = effectivePosMs,
-                                durationMs = durMs,
-                                isLiveTrack = isLiveTrack,
-                                isPlaying = isPlaying,
                                 translatedLines = if (showTranslation) translatedLines else null,
                                 quoteMode = quoteMode,
                                 selectedIndices = selectedQuoteIndices,
@@ -875,43 +873,64 @@ private fun detectOutputLatencyMs(context: Context): Long = runCatching {
 
 @Composable
 private fun InterludeCountdown(remainingMs: Long) {
-    val activeNumber = when {
-        remainingMs in 2_101L..3_300L -> 3
+    val countdownDigit = when {
+        remainingMs in 2_101L..3_150L -> 3
         remainingMs in 1_051L..2_100L -> 2
         remainingMs in 0L..1_050L -> 1
-        else -> 0
+        else -> 0 // waiting > 3.15s -> show 4 waving dots
     }
-    Row(
-        horizontalArrangement = Arrangement.spacedBy(14.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        modifier = Modifier.padding(vertical = 8.dp)
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(56.dp),
+        contentAlignment = Alignment.Center
     ) {
-        for (digit in listOf(3, 2, 1)) {
-            val isActive = activeNumber == digit
-            val isPassed = activeNumber in 1 until digit
-            val targetColor = when {
-                isActive -> YandexColors.Yellow
-                isPassed -> Color.White.copy(alpha = 0.20f)
-                activeNumber == 0 -> Color.White.copy(alpha = 0.34f)
-                else -> Color.White.copy(alpha = 0.45f)
-            }
-            val color by animateColorAsState(targetColor, tween(180), label = "cdColor$digit")
-            val scale by animateFloatAsState(
-                targetValue = if (isActive) 1.26f else 0.95f,
-                animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
-                label = "cdScale$digit"
-            )
-            Text(
-                text = digit.toString(),
-                color = color,
-                fontSize = 22.sp,
-                fontWeight = FontWeight.Black,
-                style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum"),
-                modifier = Modifier.graphicsLayer {
-                    scaleX = scale
-                    scaleY = scale
+        AnimatedContent(
+            targetState = countdownDigit,
+            transitionSpec = {
+                (fadeIn(tween(180)) + scaleIn(tween(180), initialScale = 0.84f)) togetherWith
+                    (fadeOut(tween(150)) + scaleOut(tween(150), targetScale = 1.08f))
+            },
+            label = "ymInterlude"
+        ) { digit ->
+            if (digit == 0) {
+                val infinite = rememberInfiniteTransition(label = "ymInterludeDots")
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    for (i in 0 until 4) {
+                        val wave by infinite.animateFloat(
+                            initialValue = 0f,
+                            targetValue = 1f,
+                            animationSpec = infiniteRepeatable(
+                                animation = tween(640, delayMillis = i * 150),
+                                repeatMode = RepeatMode.Reverse
+                            ),
+                            label = "ymDot$i"
+                        )
+                        Box(
+                            modifier = Modifier
+                                .size(10.dp)
+                                .graphicsLayer {
+                                    alpha = 0.24f + wave * 0.48f
+                                    translationY = -wave * 3.dp.toPx()
+                                }
+                                .clip(CircleShape)
+                                .background(Color.White)
+                        )
+                    }
                 }
-            )
+            } else {
+                Text(
+                    text = digit.toString(),
+                    color = Color.White.copy(alpha = 0.72f),
+                    fontSize = 36.sp,
+                    fontWeight = FontWeight.Black,
+                    style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum"),
+                    textAlign = TextAlign.Center
+                )
+            }
         }
     }
 }
@@ -948,20 +967,20 @@ private fun SyncedLyricsList(
     }
 
     val introRemainingMs = if (lines.isNotEmpty()) lines.first().timeMs - currentPosMs else 0L
-    val showIntroCountdown = isLiveTrack && isPlaying && lines.isNotEmpty() && introRemainingMs > 1_200L
+    val showIntroCountdown = isLiveTrack && isPlaying && lines.isNotEmpty() && introRemainingMs > 150L && activeIndex < 0
 
     LaunchedEffect(activeIndex, quoteMode) {
         if (activeIndex < 0 || isUserDragging || quoteMode) return@LaunchedEffect
         val sinceUserScroll = SystemClock.elapsedRealtime() - lastUserScrollMs
         if (sinceUserScroll < 3_500L) return@LaunchedEffect
-        val target = (activeIndex - 2).coerceAtLeast(0)
-        listState.animateScrollToItem(target)
+        listState.animateScrollToItem(index = activeIndex)
     }
 
     LazyColumn(
         state = listState,
-        contentPadding = PaddingValues(horizontal = 24.dp, vertical = 48.dp),
-        verticalArrangement = Arrangement.spacedBy(18.dp),
+        contentPadding = PaddingValues(start = 26.dp, end = 26.dp, top = 112.dp, bottom = 220.dp),
+        verticalArrangement = Arrangement.spacedBy(24.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
         modifier = Modifier
             .fillMaxSize()
             .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
@@ -971,7 +990,7 @@ private fun SyncedLyricsList(
                     brush = Brush.verticalGradient(
                         0.0f to Color.Transparent,
                         0.10f to Color.Black,
-                        0.86f to Color.Black,
+                        0.84f to Color.Black,
                         1.0f to Color.Transparent
                     ),
                     blendMode = BlendMode.DstIn
@@ -994,10 +1013,12 @@ private fun SyncedLyricsList(
                 quoteMode -> Color.White.copy(alpha = 0.46f)
                 !isLiveTrack -> Color.White.copy(alpha = 0.88f)
                 isActive -> Color.White
-                isPast -> Color.White.copy(alpha = 0.34f)
-                else -> Color.White.copy(alpha = 0.60f)
+                isPast -> Color.White.copy(alpha = 0.24f)
+                activeIndex >= 0 && idx == activeIndex + 1 -> Color.White.copy(alpha = 0.42f)
+                activeIndex >= 0 && idx == activeIndex + 2 -> Color.White.copy(alpha = 0.26f)
+                else -> Color.White.copy(alpha = 0.16f)
             }
-            val color by animateColorAsState(targetColor, tween(110), label = "lyricColor")
+            val color by animateColorAsState(targetColor, tween(180), label = "lyricColor")
             val scale by animateFloatAsState(
                 targetValue = if (isActive && !quoteMode) 1.03f else 1.0f,
                 animationSpec = spring(stiffness = Spring.StiffnessMedium),
@@ -1010,7 +1031,7 @@ private fun SyncedLyricsList(
             val showBreakCountdown = isActive && isPlaying && nextLine != null &&
                 (nextLine.timeMs - line.timeMs > 4_500L) &&
                 (currentPosMs - line.timeMs > 2_000L) &&
-                (breakRemainingMs > 250L)
+                (breakRemainingMs > 150L)
 
             val ruLine = translatedLines?.getOrNull(idx)?.trim()
                 ?.takeIf { it.isNotBlank() && !it.equals(line.text.trim(), ignoreCase = true) }
@@ -1031,7 +1052,7 @@ private fun SyncedLyricsList(
                 .graphicsLayer {
                     scaleX = scale
                     scaleY = scale
-                    transformOrigin = TransformOrigin(0f, 0.5f)
+                    transformOrigin = TransformOrigin(0.5f, 0.5f)
                 }
                 .combinedClickable(
                     interactionSource = remember { MutableInteractionSource() },
@@ -1043,41 +1064,29 @@ private fun SyncedLyricsList(
                     onLongClick = { onEnterQuoteMode(idx) }
                 )
 
-            Column {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                modifier = Modifier.fillMaxWidth()
+            ) {
                 if (isActive && !quoteMode && isLiveTrack) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .width(3.5.dp)
-                                .height(28.dp)
-                                .clip(RoundedCornerShape(50))
-                                .background(
-                                    Brush.verticalGradient(
-                                        listOf(YandexColors.Yellow, YandexColors.Yellow.copy(alpha = 0.35f))
-                                    )
-                                )
+                    if (syllableHighlightEnabled) {
+                        WordSyncedLyricText(
+                            line = line,
+                            currentPosMs = currentPosMs,
+                            nextLineTimeMs = nextTimeMs,
+                            textAlign = TextAlign.Center,
+                            modifier = itemModifier
                         )
-                        if (syllableHighlightEnabled) {
-                            WordSyncedLyricText(
-                                line = line,
-                                currentPosMs = currentPosMs,
-                                nextLineTimeMs = nextTimeMs,
-                                modifier = itemModifier.weight(1f)
-                            )
-                        } else {
-                            Text(
-                                text = line.text,
-                                color = Color.White,
-                                fontSize = 27.sp,
-                                lineHeight = 34.sp,
-                                fontWeight = FontWeight.Black,
-                                modifier = itemModifier.weight(1f)
-                            )
-                        }
+                    } else {
+                        Text(
+                            text = line.text,
+                            color = Color.White,
+                            fontSize = 27.sp,
+                            lineHeight = 34.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            textAlign = TextAlign.Center,
+                            modifier = itemModifier
+                        )
                     }
                 } else {
                     Text(
@@ -1086,25 +1095,23 @@ private fun SyncedLyricsList(
                         fontSize = if (isActive && !quoteMode) 26.sp else 23.sp,
                         lineHeight = if (isActive && !quoteMode) 33.sp else 30.sp,
                         fontWeight = if ((isActive && !quoteMode) || isSelected) FontWeight.ExtraBold else FontWeight.Bold,
+                        textAlign = TextAlign.Center,
                         modifier = itemModifier
                     )
                 }
                 if (ruLine != null) {
                     Text(
                         text = ruLine,
-                        color = Color.White.copy(alpha = if (isActive && !quoteMode) 0.78f else 0.40f),
+                        color = Color.White.copy(alpha = if (isActive && !quoteMode) 0.76f else 0.32f),
                         fontSize = 15.sp,
                         lineHeight = 20.sp,
                         fontWeight = FontWeight.Medium,
-                        modifier = Modifier
-                            .padding(
-                                start = if (isActive && !quoteMode && isLiveTrack) 13.5.dp else 0.dp,
-                                top = 4.dp
-                            )
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.padding(top = 5.dp)
                     )
                 }
                 if (showBreakCountdown) {
-                    Spacer(modifier = Modifier.height(6.dp))
+                    Spacer(modifier = Modifier.height(10.dp))
                     InterludeCountdown(remainingMs = breakRemainingMs)
                 }
             }
@@ -1187,6 +1194,7 @@ private fun WordSyncedLyricText(
     line: LyricLine,
     currentPosMs: Long,
     nextLineTimeMs: Long,
+    textAlign: TextAlign = TextAlign.Center,
     modifier: Modifier = Modifier
 ) {
     val syllables = remember(line.text) { splitLineIntoSyllables(line.text) }
@@ -1274,6 +1282,7 @@ private fun WordSyncedLyricText(
         fontSize = 27.sp,
         lineHeight = 34.sp,
         fontWeight = FontWeight.Black,
+        textAlign = textAlign,
         modifier = modifier
     )
 }
@@ -1282,10 +1291,6 @@ private fun WordSyncedLyricText(
 @Composable
 private fun PlainLyricsList(
     lines: List<String>,
-    currentPosMs: Long,
-    durationMs: Long,
-    isLiveTrack: Boolean,
-    isPlaying: Boolean,
     translatedLines: List<String>?,
     quoteMode: Boolean,
     selectedIndices: List<Int>,
@@ -1293,35 +1298,11 @@ private fun PlainLyricsList(
     onToggleQuoteIndex: (Int) -> Unit
 ) {
     val listState = rememberLazyListState()
-    val isUserDragging by listState.interactionSource.collectIsDraggedAsState()
-    var lastUserScrollMs by remember { mutableLongStateOf(0L) }
-
-    LaunchedEffect(isUserDragging) {
-        if (isUserDragging) {
-            lastUserScrollMs = SystemClock.elapsedRealtime()
-        }
-    }
-
-    val approxActiveIdx = remember(lines.size, currentPosMs, durationMs, isLiveTrack) {
-        if (!isLiveTrack || durationMs <= 15_000L || lines.isEmpty()) -1
-        else {
-            val frac = (currentPosMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 0.99f)
-            (frac * lines.size).toInt().coerceIn(0, lines.lastIndex)
-        }
-    }
-
-    LaunchedEffect(approxActiveIdx, isPlaying, quoteMode) {
-        if (!isLiveTrack || !isPlaying || quoteMode || isUserDragging || approxActiveIdx < 0) return@LaunchedEffect
-        val sinceUser = SystemClock.elapsedRealtime() - lastUserScrollMs
-        if (sinceUser < 4_000L) return@LaunchedEffect
-        val target = (approxActiveIdx - 3).coerceAtLeast(0)
-        listState.animateScrollToItem(target)
-    }
 
     LazyColumn(
         state = listState,
-        contentPadding = PaddingValues(horizontal = 24.dp, vertical = 40.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
+        contentPadding = PaddingValues(horizontal = 24.dp, vertical = 28.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
         modifier = Modifier
             .fillMaxSize()
             .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
@@ -1339,11 +1320,20 @@ private fun PlainLyricsList(
             }
     ) {
         itemsIndexed(lines) { idx, line ->
+            val isSectionHeader = line.startsWith("[") && line.endsWith("]") && line.length in 3..48
             if (line.isBlank()) {
-                Spacer(modifier = Modifier.height(10.dp))
+                Spacer(modifier = Modifier.height(12.dp))
+            } else if (isSectionHeader) {
+                Text(
+                    text = line.removePrefix("[").removeSuffix("]").trim(),
+                    color = YandexColors.Yellow.copy(alpha = 0.72f),
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = 0.8.sp,
+                    modifier = Modifier.padding(top = 14.dp, bottom = 2.dp)
+                )
             } else {
                 val isSelected = quoteMode && selectedIndices.contains(idx)
-                val isApproxFocus = !quoteMode && approxActiveIdx >= 0 && kotlin.math.abs(idx - approxActiveIdx) <= 1
                 val ruLine = translatedLines?.getOrNull(idx)?.trim()
                     ?.takeIf { it.isNotBlank() && !it.equals(line.trim(), ignoreCase = true) }
                 Column(
@@ -1370,20 +1360,18 @@ private fun PlainLyricsList(
                         color = when {
                             isSelected -> Color.White
                             quoteMode -> Color.White.copy(alpha = 0.48f)
-                            isApproxFocus -> Color.White
-                            approxActiveIdx >= 0 -> Color.White.copy(alpha = 0.56f)
-                            else -> Color.White.copy(alpha = 0.88f)
+                            else -> Color.White.copy(alpha = 0.90f)
                         },
-                        fontSize = 20.sp,
+                        fontSize = 19.sp,
                         lineHeight = 27.sp,
-                        fontWeight = if (isApproxFocus || isSelected) FontWeight.ExtraBold else FontWeight.Bold
+                        fontWeight = if (isSelected) FontWeight.ExtraBold else FontWeight.SemiBold
                     )
                     if (ruLine != null) {
                         Text(
                             text = ruLine,
-                            color = Color.White.copy(alpha = if (isApproxFocus) 0.76f else 0.40f),
+                            color = Color.White.copy(alpha = 0.56f),
                             fontSize = 14.sp,
-                            lineHeight = 19.sp,
+                            lineHeight = 20.sp,
                             fontWeight = FontWeight.Medium,
                             modifier = Modifier.padding(top = 3.dp)
                         )

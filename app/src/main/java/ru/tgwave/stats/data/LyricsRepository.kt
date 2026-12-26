@@ -627,6 +627,7 @@ class LyricsRepository(private val db: StatsDatabaseHelper) {
         }
         if (blocks.isEmpty()) return null
         val combined = blocks.joinToString("\n")
+            .let(::stripExcludedGeniusDivs)
             .replace(Regex("<br\\s*/?>", RegexOption.IGNORE_CASE), "\n")
             .replace(Regex("<[^>]+>"), "")
             .replace("&amp;", "&")
@@ -634,17 +635,92 @@ class LyricsRepository(private val db: StatsDatabaseHelper) {
             .replace("&#x27;", "'")
             .replace("&#39;", "'")
             .replace("&apos;", "'")
+            .replace("&#8217;", "’")
+            .replace("&rsquo;", "’")
+            .replace("&lsquo;", "‘")
+            .replace("&mdash;", "—")
+            .replace("&ndash;", "–")
+            .replace("&#x2005;", " ")
             .replace("&lt;", "<")
             .replace("&gt;", ">")
             .replace("&nbsp;", " ")
-        val lines = combined.lines().map { it.trim() }.dropWhile { it.isBlank() }
-        // Drop Genius top contributor header line ("12 Contributors ... Lyrics") if present
-        val cleanedLines = if (lines.isNotEmpty() && ("Contributors" in lines.first() || lines.first().endsWith("Lyrics"))) {
-            lines.drop(1).dropWhile { it.isBlank() }
-        } else {
-            lines
+        val cleaned = sanitizePlainLyricsLines(combined).joinToString("\n").trim()
+        return cleaned.takeIf { it.length >= 20 }
+    }
+
+    private fun stripExcludedGeniusDivs(rawHtml: String): String {
+        val sb = StringBuilder(rawHtml)
+        val marker = "data-exclude-from-selection=\"true\""
+        while (true) {
+            val idx = sb.indexOf(marker)
+            if (idx < 0) break
+            val divStart = sb.lastIndexOf("<div", idx)
+            if (divStart < 0) {
+                sb.delete(idx, idx + marker.length)
+                continue
+            }
+            var depth = 0
+            var cursor = divStart
+            var divEnd = -1
+            while (cursor < sb.length) {
+                val nextOpen = sb.indexOf("<div", cursor)
+                val nextClose = sb.indexOf("</div>", cursor)
+                if (nextClose < 0) break
+                if (nextOpen in 0 until nextClose) {
+                    depth++
+                    cursor = nextOpen + 4
+                } else {
+                    depth--
+                    cursor = nextClose + 6
+                    if (depth == 0) {
+                        divEnd = cursor
+                        break
+                    }
+                }
+            }
+            if (divEnd > divStart) {
+                sb.delete(divStart, divEnd)
+            } else {
+                sb.delete(divStart, minOf(sb.length, idx + marker.length))
+            }
         }
-        return cleanedLines.joinToString("\n").trim().takeIf { it.length >= 20 }
+        return sb.toString()
+    }
+
+    private fun sanitizePlainLyricsLines(rawText: String): List<String> {
+        val chromeStartRegex = Regex(
+            "(?i)^(\\d+\\s*contributors?|contributors?\\b.*|translations|.*\\blyrics$|read\\s*more|смотреть\\s+перевод|перевод\\s+песни)$"
+        )
+        val junkLineRegex = Regex(
+            "(?i)^(you might also like|embed|\\d+embed|see .+ live|get tickets as low as.*|translations|read\\s*more)$"
+        )
+        val trailingEmbedRegex = Regex("\\s*\\d*embed$", RegexOption.IGNORE_CASE)
+
+        var lines = rawText.lines()
+            .map { it.replace(trailingEmbedRegex, "").trim() }
+            .dropWhile { it.isEmpty() }
+
+        var droppedHeader = 0
+        while (droppedHeader < 12 && lines.isNotEmpty() && (lines.first().isEmpty() || chromeStartRegex.matches(lines.first()))) {
+            lines = lines.drop(1)
+            droppedHeader++
+        }
+
+        val cleaned = mutableListOf<String>()
+        var lastWasBlank = true
+        for (line in lines) {
+            if (line.isBlank()) {
+                if (!lastWasBlank) {
+                    cleaned.add("")
+                    lastWasBlank = true
+                }
+                continue
+            }
+            if (junkLineRegex.matches(line)) continue
+            cleaned.add(line)
+            lastWasBlank = false
+        }
+        return cleaned.dropWhile { it.isEmpty() }.dropLastWhile { it.isEmpty() }
     }
 
     private fun cleanGeniusDisplay(raw: String): String {
@@ -864,10 +940,7 @@ class LyricsRepository(private val db: StatsDatabaseHelper) {
     ): TrackLyrics {
         val synced = record.syncedLrc?.let(::parseLrc).orEmpty()
         val plain = record.plainLyrics
-            ?.lines()
-            ?.map { it.trim() }
-            ?.dropWhile { it.isEmpty() }
-            ?.dropLastWhile { it.isEmpty() }
+            ?.let(::sanitizePlainLyricsLines)
             .orEmpty()
         return TrackLyrics(
             trackName = record.trackName ?: fallbackTitle,
