@@ -242,29 +242,6 @@ fun ChartsScreen(
                                     .background(YandexColors.Surface)
                                     .border(0.9.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(22.dp))
                             ) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .background(Color.White.copy(alpha = 0.03f))
-                                        .padding(horizontal = 14.dp, vertical = 9.dp),
-                                    horizontalArrangement = Arrangement.SpaceBetween
-                                ) {
-                                    Text(
-                                        text = "ЧАРТ ТРЕКОВ",
-                                        color = YandexColors.TextMuted,
-                                        fontSize = 10.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        letterSpacing = 0.6.sp
-                                    )
-                                    Text(
-                                        text = "ВКЛ. · ВРЕМЯ",
-                                        color = YandexColors.TextMuted,
-                                        fontSize = 10.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        letterSpacing = 0.6.sp
-                                    )
-                                }
-                                HorizontalDivider(thickness = 0.5.dp, color = YandexColors.Divider)
                                 rest.forEachIndexed { index, track ->
                                     TrackChartRow(
                                         rank = index + 4,
@@ -334,29 +311,6 @@ fun ChartsScreen(
                                         .background(YandexColors.Surface)
                                         .border(0.9.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(22.dp))
                                 ) {
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .background(Color.White.copy(alpha = 0.03f))
-                                            .padding(horizontal = 14.dp, vertical = 9.dp),
-                                        horizontalArrangement = Arrangement.SpaceBetween
-                                    ) {
-                                        Text(
-                                            text = "ЧАРТ АРТИСТОВ",
-                                            color = YandexColors.TextMuted,
-                                            fontSize = 10.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            letterSpacing = 0.6.sp
-                                        )
-                                        Text(
-                                            text = "ВРЕМЯ · ВКЛ.",
-                                            color = YandexColors.TextMuted,
-                                            fontSize = 10.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            letterSpacing = 0.6.sp
-                                        )
-                                    }
-                                    HorizontalDivider(thickness = 0.5.dp, color = YandexColors.Divider)
                                     rest.forEachIndexed { index, artist ->
                                         ArtistChartRow(
                                             rank = index + 4,

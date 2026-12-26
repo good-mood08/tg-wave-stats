@@ -94,7 +94,7 @@ object StatsCalculator {
         val bestTrackGroup = group
             .groupBy { canonicalTitleKey(it.title) }
             .values
-            .maxWithOrNull(trackGroupComparator)
+            .minWithOrNull(trackGroupComparator)
             ?: return group.first().title
         return pickBestDisplayName(bestTrackGroup.map { it.title }, bestTrackGroup.first().title)
     }
@@ -375,7 +375,7 @@ object StatsCalculator {
             .entries
             .map { (year, group) ->
                 val yMs = group.sumOf { max(it.listenedMs, 0L) }
-                val topGroup = group.groupBy { trackKey(it) }.values.maxWithOrNull(trackGroupComparator).orEmpty()
+                val topGroup = group.groupBy { trackKey(it) }.values.minWithOrNull(trackGroupComparator).orEmpty()
                 val rep = topGroup.firstOrNull() ?: group.first()
                 ReleaseYearStat(
                     year = year,

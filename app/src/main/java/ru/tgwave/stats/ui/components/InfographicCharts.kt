@@ -152,15 +152,6 @@ fun SmoothWaveAreaChart(
                     style = MaterialTheme.typography.titleLarge,
                     color = YandexColors.TextPrimary
                 )
-                if (points.isNotEmpty()) {
-                    Text(
-                        text = "Нажми на точку графика",
-                        color = YandexColors.TextMuted,
-                        fontSize = 11.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
             }
             if (activePair != null) {
                 Box(
@@ -1183,12 +1174,13 @@ fun TasteBalanceGauge(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
+            val breadthPercent = (100 - top3SharePercent).coerceIn(0, 100)
             AnalogVuDialCard(
-                title = "Фокус Топ-3",
-                percent = top3SharePercent,
+                title = "Широта вкуса",
+                percent = breadthPercent,
                 accentColor = YandexColors.Yellow,
-                leftLabel = "Широкий",
-                rightLabel = "Фокус",
+                leftLabel = "Фокус",
+                rightLabel = "Широкий",
                 modifier = Modifier.weight(1f)
             )
             AnalogVuDialCard(

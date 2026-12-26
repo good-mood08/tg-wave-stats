@@ -947,13 +947,6 @@ private fun HeroCardFooter(
 private fun HeroEmptyPlaceholder() {
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Text(
-            text = "● ЭФИР ВОЛНЫ",
-            color = YandexColors.Yellow,
-            fontSize = 11.sp,
-            fontWeight = FontWeight.ExtraBold,
-            letterSpacing = 1.2.sp
-        )
-        Text(
             text = "Ждём первый трек",
             color = Color.White,
             fontSize = 20.sp,

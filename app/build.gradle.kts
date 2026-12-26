@@ -5,9 +5,10 @@ plugins {
     alias(libs.plugins.kotlin.compose)
 }
 
+val useReleaseKeystore = project.findProperty("useReleaseKeystore")?.toString()?.toBoolean() == true
 val keystorePropertiesFile = rootProject.file("keystore.properties")
 val keystoreProperties = Properties().apply {
-    if (keystorePropertiesFile.exists()) {
+    if (useReleaseKeystore && keystorePropertiesFile.exists()) {
         keystorePropertiesFile.inputStream().use { load(it) }
     }
 }
@@ -22,14 +23,14 @@ android {
         applicationId = "ru.tgwave.stats"
         minSdk = 26
         targetSdk = 37
-        versionCode = 8
-        versionName = "2.0.0"
+        versionCode = 9
+        versionName = "2.1.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
     signingConfigs {
-        if (keystorePropertiesFile.exists()) {
+        if (useReleaseKeystore && keystorePropertiesFile.exists()) {
             create("release") {
                 val path = keystoreProperties.getProperty("storeFile")
                 if (!path.isNullOrBlank()) {
@@ -51,8 +52,11 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
-            signingConfig = signingConfigs.findByName("release")
-                ?: signingConfigs.getByName("debug")
+            signingConfig = if (useReleaseKeystore) {
+                signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
+            } else {
+                signingConfigs.getByName("debug")
+            }
         }
     }
     compileOptions {

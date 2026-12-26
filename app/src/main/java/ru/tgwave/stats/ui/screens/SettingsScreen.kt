@@ -36,10 +36,15 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
+import android.widget.Toast
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.foundation.border
 import ru.tgwave.stats.data.AiSettings
+import ru.tgwave.stats.data.AppUpdateState
 import ru.tgwave.stats.data.BatchAiPromptHelper
 import ru.tgwave.stats.data.UnresolvedTrackItem
 import ru.tgwave.stats.domain.MediaSourceGroup
@@ -74,6 +79,9 @@ fun SettingsScreen(
     onRequestAudioPermission: () -> Unit,
     onToggleMediaSource: (MediaSourceGroup) -> Unit = {},
     onSetTelegramMusicBot: (String) -> Unit = {},
+    onSetExperimentalSyllableKaraoke: (Boolean) -> Unit = {},
+    onCheckForUpdates: () -> Unit = {},
+    onOpenUpdateDialog: () -> Unit = {},
     onUpdateAiSettings: (AiSettings) -> Unit = {},
     onApplyBatchAiResponse: (String) -> Unit = {},
     onSnapshotUnresolvedPool: (List<UnresolvedTrackItem>) -> Unit = {},
@@ -565,12 +573,256 @@ fun SettingsScreen(
             }
         }
 
+        // Karaoke experimental toggle
+        item {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(22.dp))
+                    .background(YandexColors.Surface)
+                    .padding(18.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(
+                        modifier = Modifier.weight(1f).padding(end = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = "Подсветка по слогам",
+                                color = YandexColors.TextPrimary,
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(50))
+                                    .background(YandexColors.YellowSoft)
+                                    .padding(horizontal = 8.dp, vertical = 2.dp)
+                            ) {
+                                Text(
+                                    text = "Экспериментально",
+                                    color = YandexColors.Yellow,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                        Text(
+                            text = "По умолчанию включена спокойная построчная подсветка. Включи, если хочешь подсветку каждого слога.",
+                            color = YandexColors.TextSecondary,
+                            fontSize = 12.sp
+                        )
+                    }
+                    Switch(
+                        checked = state.experimentalSyllableKaraoke,
+                        onCheckedChange = onSetExperimentalSyllableKaraoke,
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = YandexColors.OnYellow,
+                            checkedTrackColor = YandexColors.Yellow,
+                            uncheckedThumbColor = YandexColors.TextSecondary,
+                            uncheckedTrackColor = YandexColors.SurfaceElevated
+                        )
+                    )
+                }
+            }
+        }
+
+        // App updates from GitHub
+        item {
+            val upd = state.updateState
+            val statusText = when (upd) {
+                is AppUpdateState.Checking -> "Проверяем свежие релизы…"
+                is AppUpdateState.Available -> "Доступна версия v${upd.info.versionName}"
+                is AppUpdateState.Downloading -> "Загрузка обновления: ${upd.progressPercent}%"
+                is AppUpdateState.ReadyToInstall -> "Обновление v${upd.info.versionName} готово к установке"
+                is AppUpdateState.UpToDate -> "Установлена последняя версия"
+                is AppUpdateState.Error -> upd.message
+                AppUpdateState.Idle -> "Проверка обновлений с GitHub"
+            }
+            val statusColor = when (upd) {
+                is AppUpdateState.Available,
+                is AppUpdateState.Downloading,
+                is AppUpdateState.ReadyToInstall -> YandexColors.Yellow
+                is AppUpdateState.UpToDate -> YandexColors.WaveEmerald
+                is AppUpdateState.Error -> YandexColors.Danger
+                else -> YandexColors.TextSecondary
+            }
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(22.dp))
+                    .background(YandexColors.Surface)
+                    .padding(18.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Обновление приложения",
+                        style = MaterialTheme.typography.titleLarge,
+                        color = YandexColors.TextPrimary
+                    )
+                    Text(
+                        text = "v${state.currentVersionName}",
+                        color = YandexColors.TextMuted,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+                Text(
+                    text = statusText,
+                    color = statusColor,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium
+                )
+                if (upd is AppUpdateState.Available) {
+                    Button(
+                        onClick = onOpenUpdateDialog,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = YandexColors.Yellow,
+                            contentColor = YandexColors.OnYellow
+                        ),
+                        shape = RoundedCornerShape(50),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = "Обновить до v${upd.info.versionName}",
+                            fontWeight = FontWeight.ExtraBold
+                        )
+                    }
+                } else {
+                    Button(
+                        onClick = onCheckForUpdates,
+                        enabled = upd !is AppUpdateState.Checking && upd !is AppUpdateState.Downloading,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = YandexColors.SurfaceElevated,
+                            contentColor = YandexColors.TextPrimary
+                        ),
+                        shape = RoundedCornerShape(50),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        if (upd is AppUpdateState.Checking) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp,
+                                color = YandexColors.Yellow
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                        }
+                        Text("Проверить обновления", fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+        }
+
         // Sleek 1-card launcher for the full-screen Recognition Assistant
         item {
             UnresolvedPoolLauncherCard(
                 count = state.unresolvedTracks.size,
                 onOpenAssistant = onOpenBatchRecognition
             )
+        }
+
+        // Feedback card (Telegram + Email + subtle GitHub link)
+        item {
+            val ctx = LocalContext.current
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(22.dp))
+                    .background(YandexColors.Surface)
+                    .padding(18.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    text = "Обратная связь",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = YandexColors.TextPrimary
+                )
+                Text(
+                    text = "Нашёл баг или есть идея для Волны? Напиши напрямую.",
+                    color = YandexColors.TextSecondary,
+                    fontSize = 12.sp
+                )
+                Button(
+                    onClick = {
+                        runCatching {
+                            ctx.startActivity(
+                                Intent(Intent.ACTION_VIEW, Uri.parse("https://t.me/Good_Mood08"))
+                            )
+                        }.onFailure {
+                            val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                            cm?.setPrimaryClip(ClipData.newPlainText("Telegram", "@Good_Mood08"))
+                            Toast.makeText(ctx, "Скопировано: @Good_Mood08", Toast.LENGTH_SHORT).show()
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = YandexColors.Yellow,
+                        contentColor = YandexColors.OnYellow
+                    ),
+                    shape = RoundedCornerShape(50),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Telegram · @Good_Mood08", fontWeight = FontWeight.ExtraBold)
+                }
+                Button(
+                    onClick = {
+                        val subject = "Волна v${state.currentVersionName} — обратная связь"
+                        val body = "\n\n---\nВерсия: v${state.currentVersionName}\nAndroid: ${Build.VERSION.RELEASE}\nУстройство: ${Build.MANUFACTURER} ${Build.MODEL}"
+                        val mailIntent = Intent(Intent.ACTION_SENDTO).apply {
+                            data = Uri.parse("mailto:freede@duck.com")
+                            putExtra(Intent.EXTRA_SUBJECT, subject)
+                            putExtra(Intent.EXTRA_TEXT, body)
+                        }
+                        runCatching {
+                            ctx.startActivity(mailIntent)
+                        }.onFailure {
+                            val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                            cm?.setPrimaryClip(ClipData.newPlainText("Email", "freede@duck.com"))
+                            Toast.makeText(ctx, "Почта скопирована: freede@duck.com", Toast.LENGTH_SHORT).show()
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = YandexColors.SurfaceElevated,
+                        contentColor = YandexColors.TextPrimary
+                    ),
+                    shape = RoundedCornerShape(50),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Почта · freede@duck.com", fontWeight = FontWeight.Bold)
+                }
+                TextButton(
+                    onClick = {
+                        runCatching {
+                            ctx.startActivity(
+                                Intent(
+                                    Intent.ACTION_VIEW,
+                                    Uri.parse("https://github.com/good-mood08/volna-stats/issues/new")
+                                )
+                            )
+                        }
+                    },
+                    modifier = Modifier.align(Alignment.CenterHorizontally)
+                ) {
+                    Text(
+                        text = "GitHub · сообщить о баге",
+                        color = YandexColors.TextSecondary,
+                        fontSize = 12.sp
+                    )
+                }
+            }
         }
 
         // Collapsible Developer section (collapsed by default)

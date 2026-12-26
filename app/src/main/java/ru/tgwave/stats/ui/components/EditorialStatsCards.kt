@@ -1166,7 +1166,7 @@ fun TrackLeaderHeroCard(
                                 .padding(horizontal = 9.dp, vertical = 2.dp)
                         ) {
                             Text(
-                                text = "#1 ЛИДЕР",
+                                text = "#1",
                                 color = YandexColors.OnYellow,
                                 fontSize = 10.sp,
                                 fontWeight = FontWeight.ExtraBold
@@ -1348,7 +1348,7 @@ fun ArtistLeaderHeroCard(
                                 .padding(horizontal = 9.dp, vertical = 2.dp)
                         ) {
                             Text(
-                                text = "#1 АРТИСТ",
+                                text = "#1",
                                 color = YandexColors.OnYellow,
                                 fontSize = 10.sp,
                                 fontWeight = FontWeight.ExtraBold
@@ -1608,7 +1608,7 @@ fun EraTimelineBridgeCard(
                     verticalArrangement = Arrangement.spacedBy(3.dp)
                 ) {
                     Text(
-                        text = "Эпоха звучания · FM-шкала",
+                        text = "Эпоха звучания",
                         color = YandexColors.TextSecondary,
                         fontSize = 11.sp,
                         fontWeight = FontWeight.SemiBold

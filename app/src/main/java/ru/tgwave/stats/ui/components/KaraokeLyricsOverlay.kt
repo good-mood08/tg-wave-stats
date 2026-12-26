@@ -4,7 +4,10 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
+import android.media.AudioDeviceInfo
+import android.media.AudioManager
 import android.net.Uri
+import android.os.Build
 import android.os.SystemClock
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
@@ -93,6 +96,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.launch
 import ru.tgwave.stats.data.LyricLine
+import ru.tgwave.stats.data.LyricsRepository
 import ru.tgwave.stats.data.TrackLyrics
 import ru.tgwave.stats.domain.LiveNowPlaying
 import ru.tgwave.stats.ui.audio.BeatFrame
@@ -114,6 +118,11 @@ fun KaraokeLyricsOverlay(
     lyrics: TrackLyrics?,
     isLoading: Boolean,
     errorMessage: String?,
+    syllableHighlightEnabled: Boolean = false,
+    translatedLines: List<String>? = null,
+    showTranslation: Boolean = false,
+    isTranslating: Boolean = false,
+    onToggleTranslation: () -> Unit = {},
     onSeekTo: (Long) -> Unit,
     onTogglePlayPause: () -> Unit = {},
     onSkipPrevious: () -> Unit = {},
@@ -125,6 +134,8 @@ fun KaraokeLyricsOverlay(
     onClose: () -> Unit
 ) {
     val coroutineScope = rememberCoroutineScope()
+    val context = LocalContext.current
+    val outputLatencyMs = remember(artist, title) { detectOutputLatencyMs(context) }
 
     var rawColors by remember(artist, title) {
         mutableStateOf(Color(0xFF3A295F) to Color(0xFF14111E))
@@ -163,6 +174,8 @@ fun KaraokeLyricsOverlay(
 
     val hasAnyLines = lyrics != null && (lyrics.syncedLines.isNotEmpty() || lyrics.plainLines.isNotEmpty())
     val hasSyncedLines = lyrics != null && lyrics.syncedLines.isNotEmpty()
+    val canTranslate = remember(lyrics) { LyricsRepository.needsRussianTranslation(lyrics) }
+    val effectivePosMs = (smoothPosMs - outputLatencyMs).coerceAtLeast(0L)
 
     Box(
         modifier = Modifier
@@ -395,7 +408,7 @@ fun KaraokeLyricsOverlay(
                 }
             }
 
-            // Compact sub-header bar: mode badge + manual recognition chip + live sync calibration pill
+            // Compact sub-header bar: translation chip + find karaoke + manual recognition chip
             if (!isLoading && hasAnyLines && !quoteMode) {
                 Row(
                     modifier = Modifier
@@ -409,31 +422,43 @@ fun KaraokeLyricsOverlay(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(50))
-                                .background(
-                                    if (hasSyncedLines) YandexColors.Yellow.copy(alpha = 0.16f)
-                                    else Color.White.copy(alpha = 0.08f)
+                        if (canTranslate) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(50))
+                                    .background(
+                                        if (showTranslation) YandexColors.Yellow.copy(alpha = 0.22f)
+                                        else Color.White.copy(alpha = 0.10f)
+                                    )
+                                    .border(
+                                        0.7.dp,
+                                        if (showTranslation) YandexColors.Yellow.copy(alpha = 0.65f)
+                                        else Color.White.copy(alpha = 0.16f),
+                                        RoundedCornerShape(50)
+                                    )
+                                    .clickable(enabled = !isTranslating, onClick = onToggleTranslation)
+                                    .padding(horizontal = 10.dp, vertical = 4.dp)
+                            ) {
+                                if (isTranslating) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(10.dp),
+                                        strokeWidth = 1.6.dp,
+                                        color = YandexColors.Yellow
+                                    )
+                                }
+                                Text(
+                                    text = when {
+                                        isTranslating -> "Переводим…"
+                                        showTranslation -> "Перевод ✓"
+                                        else -> "Перевести"
+                                    },
+                                    color = if (showTranslation || isTranslating) YandexColors.Yellow else Color.White.copy(alpha = 0.88f),
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold
                                 )
-                                .border(
-                                    0.7.dp,
-                                    if (hasSyncedLines) YandexColors.Yellow.copy(alpha = 0.42f)
-                                    else Color.White.copy(alpha = 0.12f),
-                                    RoundedCornerShape(50)
-                                )
-                                .padding(horizontal = 9.dp, vertical = 4.dp)
-                        ) {
-                            Text(
-                                text = when {
-                                    hasSyncedLines -> "Караоке"
-                                    isLiveTrack && durMs > 15_000L -> "Автопрокрутка"
-                                    else -> "Текст"
-                                },
-                                color = if (hasSyncedLines) YandexColors.Yellow else Color.White.copy(alpha = 0.72f),
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.Bold
-                            )
+                            }
                         }
                         if (!hasSyncedLines) {
                             Box(
@@ -525,9 +550,11 @@ fun KaraokeLyricsOverlay(
                         shownLyrics != null && shownLyrics.syncedLines.isNotEmpty() -> {
                             SyncedLyricsList(
                                 lines = shownLyrics.syncedLines,
-                                currentPosMs = smoothPosMs,
+                                currentPosMs = effectivePosMs,
                                 isLiveTrack = isLiveTrack,
                                 isPlaying = isPlaying,
+                                syllableHighlightEnabled = syllableHighlightEnabled,
+                                translatedLines = if (showTranslation) translatedLines else null,
                                 quoteMode = quoteMode,
                                 selectedIndices = selectedQuoteIndices,
                                 onEnterQuoteMode = { idx ->
@@ -548,10 +575,11 @@ fun KaraokeLyricsOverlay(
                         shownLyrics != null && shownLyrics.plainLines.isNotEmpty() -> {
                             PlainLyricsList(
                                 lines = shownLyrics.plainLines,
-                                currentPosMs = smoothPosMs,
+                                currentPosMs = effectivePosMs,
                                 durationMs = durMs,
                                 isLiveTrack = isLiveTrack,
                                 isPlaying = isPlaying,
+                                translatedLines = if (showTranslation) translatedLines else null,
                                 quoteMode = quoteMode,
                                 selectedIndices = selectedQuoteIndices,
                                 onEnterQuoteMode = { idx ->
@@ -833,30 +861,56 @@ fun KaraokeLyricsOverlay(
     }
 }
 
+private fun detectOutputLatencyMs(context: Context): Long = runCatching {
+    val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return@runCatching 0L
+    val devices = am.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+    when {
+        devices.any { it.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP } -> 150L
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && devices.any {
+            it.type == AudioDeviceInfo.TYPE_BLE_HEADSET || it.type == AudioDeviceInfo.TYPE_BLE_SPEAKER
+        } -> 60L
+        else -> 0L
+    }
+}.getOrDefault(0L)
+
 @Composable
-private fun InstrumentalDots() {
-    val infinite = rememberInfiniteTransition(label = "interludeDots")
+private fun InterludeCountdown(remainingMs: Long) {
+    val activeNumber = when {
+        remainingMs in 2_101L..3_300L -> 3
+        remainingMs in 1_051L..2_100L -> 2
+        remainingMs in 0L..1_050L -> 1
+        else -> 0
+    }
     Row(
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier.padding(vertical = 8.dp)
     ) {
-        for (i in 0 until 3) {
-            val alpha by infinite.animateFloat(
-                initialValue = 0.25f,
-                targetValue = 1.0f,
-                animationSpec = infiniteRepeatable(
-                    animation = tween(580, delayMillis = i * 160),
-                    repeatMode = RepeatMode.Reverse
-                ),
-                label = "dot$i"
+        for (digit in listOf(3, 2, 1)) {
+            val isActive = activeNumber == digit
+            val isPassed = activeNumber in 1 until digit
+            val targetColor = when {
+                isActive -> YandexColors.Yellow
+                isPassed -> Color.White.copy(alpha = 0.20f)
+                activeNumber == 0 -> Color.White.copy(alpha = 0.34f)
+                else -> Color.White.copy(alpha = 0.45f)
+            }
+            val color by animateColorAsState(targetColor, tween(180), label = "cdColor$digit")
+            val scale by animateFloatAsState(
+                targetValue = if (isActive) 1.26f else 0.95f,
+                animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+                label = "cdScale$digit"
             )
-            Box(
-                modifier = Modifier
-                    .size(10.dp)
-                    .graphicsLayer { this.alpha = alpha }
-                    .clip(CircleShape)
-                    .background(Color.White)
+            Text(
+                text = digit.toString(),
+                color = color,
+                fontSize = 22.sp,
+                fontWeight = FontWeight.Black,
+                style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum"),
+                modifier = Modifier.graphicsLayer {
+                    scaleX = scale
+                    scaleY = scale
+                }
             )
         }
     }
@@ -869,6 +923,8 @@ private fun SyncedLyricsList(
     currentPosMs: Long,
     isLiveTrack: Boolean,
     isPlaying: Boolean,
+    syllableHighlightEnabled: Boolean,
+    translatedLines: List<String>?,
     quoteMode: Boolean,
     selectedIndices: List<Int>,
     onEnterQuoteMode: (Int) -> Unit,
@@ -885,13 +941,14 @@ private fun SyncedLyricsList(
         }
     }
 
-    // Neutral sync matched directly to MediaSession playback clock (+60ms visual transition ease)
+    // Neutral sync matched directly to MediaSession playback clock (+40ms visual transition ease)
     val activeIndex = remember(lines, currentPosMs, isLiveTrack) {
         if (!isLiveTrack) -1
-        else lines.indexOfLast { it.timeMs <= currentPosMs + 60L }
+        else lines.indexOfLast { it.timeMs <= currentPosMs + 40L }
     }
 
-    val showIntroDots = isLiveTrack && isPlaying && lines.isNotEmpty() && (lines.first().timeMs - currentPosMs > 2_500L)
+    val introRemainingMs = if (lines.isNotEmpty()) lines.first().timeMs - currentPosMs else 0L
+    val showIntroCountdown = isLiveTrack && isPlaying && lines.isNotEmpty() && introRemainingMs > 1_200L
 
     LaunchedEffect(activeIndex, quoteMode) {
         if (activeIndex < 0 || isUserDragging || quoteMode) return@LaunchedEffect
@@ -921,8 +978,8 @@ private fun SyncedLyricsList(
                 )
             }
     ) {
-        if (showIntroDots) {
-            item(key = "intro_dots") { InstrumentalDots() }
+        if (showIntroCountdown) {
+            item(key = "intro_countdown") { InterludeCountdown(remainingMs = introRemainingMs) }
         }
         itemsIndexed(
             items = lines,
@@ -949,10 +1006,14 @@ private fun SyncedLyricsList(
 
             val nextLine = lines.getOrNull(idx + 1)
             val nextTimeMs = nextLine?.timeMs ?: (line.timeMs + 4_200L)
-            val showBreakDots = isActive && isPlaying && nextLine != null &&
+            val breakRemainingMs = if (nextLine != null) nextLine.timeMs - currentPosMs else 0L
+            val showBreakCountdown = isActive && isPlaying && nextLine != null &&
                 (nextLine.timeMs - line.timeMs > 4_500L) &&
-                (currentPosMs - line.timeMs > 2_200L) &&
-                (nextLine.timeMs - currentPosMs > 1_200L)
+                (currentPosMs - line.timeMs > 2_000L) &&
+                (breakRemainingMs > 250L)
+
+            val ruLine = translatedLines?.getOrNull(idx)?.trim()
+                ?.takeIf { it.isNotBlank() && !it.equals(line.text.trim(), ignoreCase = true) }
 
             val itemModifier = Modifier
                 .fillMaxWidth()
@@ -1000,12 +1061,23 @@ private fun SyncedLyricsList(
                                     )
                                 )
                         )
-                        WordSyncedLyricText(
-                            line = line,
-                            currentPosMs = currentPosMs,
-                            nextLineTimeMs = nextTimeMs,
-                            modifier = itemModifier.weight(1f)
-                        )
+                        if (syllableHighlightEnabled) {
+                            WordSyncedLyricText(
+                                line = line,
+                                currentPosMs = currentPosMs,
+                                nextLineTimeMs = nextTimeMs,
+                                modifier = itemModifier.weight(1f)
+                            )
+                        } else {
+                            Text(
+                                text = line.text,
+                                color = Color.White,
+                                fontSize = 27.sp,
+                                lineHeight = 34.sp,
+                                fontWeight = FontWeight.Black,
+                                modifier = itemModifier.weight(1f)
+                            )
+                        }
                     }
                 } else {
                     Text(
@@ -1017,9 +1089,23 @@ private fun SyncedLyricsList(
                         modifier = itemModifier
                     )
                 }
-                if (showBreakDots) {
+                if (ruLine != null) {
+                    Text(
+                        text = ruLine,
+                        color = Color.White.copy(alpha = if (isActive && !quoteMode) 0.78f else 0.40f),
+                        fontSize = 15.sp,
+                        lineHeight = 20.sp,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier
+                            .padding(
+                                start = if (isActive && !quoteMode && isLiveTrack) 13.5.dp else 0.dp,
+                                top = 4.dp
+                            )
+                    )
+                }
+                if (showBreakCountdown) {
                     Spacer(modifier = Modifier.height(6.dp))
-                    InstrumentalDots()
+                    InterludeCountdown(remainingMs = breakRemainingMs)
                 }
             }
         }
@@ -1042,10 +1128,12 @@ private fun splitWordIntoSyllables(wordWithSpace: String, wordIndex: Int): List<
     val trailingSpaceStart = wordWithSpace.indexOfLast { !it.isWhitespace() } + 1
     val core = wordWithSpace.substring(0, trailingSpaceStart)
     val trailingSpace = wordWithSpace.substring(trailingSpaceStart)
-    val hasPause = core.endsWith(",") || core.endsWith(";") || core.endsWith(":") ||
-        core.endsWith("—") || core.endsWith("–") || core.endsWith("…") ||
-        core.endsWith("?") || core.endsWith("!") || core.endsWith(".")
-    val pauseMs = if (hasPause) 210L else 0L
+    val pauseMs = when {
+        core.endsWith(".") || core.endsWith("?") || core.endsWith("!") || core.endsWith("…") -> 280L
+        core.endsWith("—") || core.endsWith("–") || core.endsWith(":") -> 220L
+        core.endsWith(",") || core.endsWith(";") -> 180L
+        else -> 0L
+    }
 
     val vowelIndices = core.indices.filter { core[it].lowercaseChar() in karaokeVowels }
     if (vowelIndices.size <= 1) {
@@ -1198,6 +1286,7 @@ private fun PlainLyricsList(
     durationMs: Long,
     isLiveTrack: Boolean,
     isPlaying: Boolean,
+    translatedLines: List<String>?,
     quoteMode: Boolean,
     selectedIndices: List<Int>,
     onEnterQuoteMode: (Int) -> Unit,
@@ -1255,18 +1344,9 @@ private fun PlainLyricsList(
             } else {
                 val isSelected = quoteMode && selectedIndices.contains(idx)
                 val isApproxFocus = !quoteMode && approxActiveIdx >= 0 && kotlin.math.abs(idx - approxActiveIdx) <= 1
-                Text(
-                    text = line,
-                    color = when {
-                        isSelected -> Color.White
-                        quoteMode -> Color.White.copy(alpha = 0.48f)
-                        isApproxFocus -> Color.White
-                        approxActiveIdx >= 0 -> Color.White.copy(alpha = 0.56f)
-                        else -> Color.White.copy(alpha = 0.88f)
-                    },
-                    fontSize = 20.sp,
-                    lineHeight = 27.sp,
-                    fontWeight = if (isApproxFocus || isSelected) FontWeight.ExtraBold else FontWeight.Bold,
+                val ruLine = translatedLines?.getOrNull(idx)?.trim()
+                    ?.takeIf { it.isNotBlank() && !it.equals(line.trim(), ignoreCase = true) }
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .then(
@@ -1284,7 +1364,31 @@ private fun PlainLyricsList(
                             onClick = { if (quoteMode) onToggleQuoteIndex(idx) },
                             onLongClick = { onEnterQuoteMode(idx) }
                         )
-                )
+                ) {
+                    Text(
+                        text = line,
+                        color = when {
+                            isSelected -> Color.White
+                            quoteMode -> Color.White.copy(alpha = 0.48f)
+                            isApproxFocus -> Color.White
+                            approxActiveIdx >= 0 -> Color.White.copy(alpha = 0.56f)
+                            else -> Color.White.copy(alpha = 0.88f)
+                        },
+                        fontSize = 20.sp,
+                        lineHeight = 27.sp,
+                        fontWeight = if (isApproxFocus || isSelected) FontWeight.ExtraBold else FontWeight.Bold
+                    )
+                    if (ruLine != null) {
+                        Text(
+                            text = ruLine,
+                            color = Color.White.copy(alpha = if (isApproxFocus) 0.76f else 0.40f),
+                            fontSize = 14.sp,
+                            lineHeight = 19.sp,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier.padding(top = 3.dp)
+                        )
+                    }
+                }
             }
         }
     }

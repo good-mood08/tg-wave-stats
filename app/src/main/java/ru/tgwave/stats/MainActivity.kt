@@ -41,13 +41,19 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -65,6 +71,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import ru.tgwave.stats.data.AppUpdateState
 import ru.tgwave.stats.domain.ListeningEvent
 import ru.tgwave.stats.service.OemBackgroundHelper
 import ru.tgwave.stats.share.LyricQuoteExporter
@@ -358,6 +365,9 @@ class MainActivity : ComponentActivity() {
                                     onRequestAudioPermission = requestAudioPermission,
                                     onToggleMediaSource = viewModel::toggleMediaSource,
                                     onSetTelegramMusicBot = viewModel::setTelegramMusicBot,
+                                    onSetExperimentalSyllableKaraoke = viewModel::setExperimentalSyllableKaraoke,
+                                    onCheckForUpdates = { viewModel.checkForUpdates(manual = true) },
+                                    onOpenUpdateDialog = viewModel::openUpdateDialog,
                                     onUpdateAiSettings = viewModel::updateAiSettings,
                                     onApplyBatchAiResponse = viewModel::applyBatchAiResponse,
                                     onSnapshotUnresolvedPool = viewModel::snapshotUnresolvedPool,
@@ -497,6 +507,11 @@ class MainActivity : ComponentActivity() {
                             lyrics = lyr.lyrics,
                             isLoading = lyr.isLoading,
                             errorMessage = lyr.errorMessage,
+                            syllableHighlightEnabled = state.experimentalSyllableKaraoke,
+                            translatedLines = lyr.translatedLines,
+                            showTranslation = lyr.showTranslation,
+                            isTranslating = lyr.isTranslating,
+                            onToggleTranslation = viewModel::toggleLyricsTranslation,
                             onSeekTo = viewModel::seekPlayback,
                             onTogglePlayPause = viewModel::togglePlayPause,
                             onSkipPrevious = viewModel::skipToPrevious,
@@ -559,6 +574,129 @@ class MainActivity : ComponentActivity() {
                         request = fullscreenArtwork,
                         onDismiss = { fullscreenArtwork = null }
                     )
+
+                    val updState = state.updateState
+                    val dialogInfo = when (updState) {
+                        is AppUpdateState.Available -> if (updState.showDialog) updState.info else null
+                        is AppUpdateState.Downloading -> updState.info
+                        is AppUpdateState.ReadyToInstall -> updState.info
+                        else -> null
+                    }
+                    if (dialogInfo != null) {
+                        AlertDialog(
+                            onDismissRequest = { viewModel.dismissUpdateDialog(rememberForVersion = false) },
+                            containerColor = YandexColors.SurfaceElevated,
+                            title = {
+                                Text(
+                                    text = "Доступна Волна ${dialogInfo.versionName}",
+                                    color = YandexColors.TextPrimary,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            },
+                            text = {
+                                Column(
+                                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                                    modifier = Modifier
+                                        .heightIn(max = 280.dp)
+                                        .verticalScroll(rememberScrollState())
+                                ) {
+                                    Text(
+                                        text = dialogInfo.releaseNotes.ifBlank { "Новые улучшения и исправления." },
+                                        color = YandexColors.TextSecondary,
+                                        fontSize = 13.sp,
+                                        lineHeight = 19.sp
+                                    )
+                                    if (updState is AppUpdateState.Downloading) {
+                                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            LinearProgressIndicator(
+                                                progress = { (updState.progressPercent / 100f).coerceIn(0f, 1f) },
+                                                color = YandexColors.Yellow,
+                                                trackColor = Color.White.copy(alpha = 0.14f),
+                                                modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(50))
+                                            )
+                                            Text(
+                                                text = "Загрузка: ${updState.progressPercent}%",
+                                                color = YandexColors.Yellow,
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                        }
+                                    }
+                                }
+                            },
+                            confirmButton = {
+                                when (updState) {
+                                    is AppUpdateState.Downloading -> {
+                                        Button(
+                                            onClick = {},
+                                            enabled = false,
+                                            colors = ButtonDefaults.buttonColors(
+                                                containerColor = YandexColors.Yellow.copy(alpha = 0.5f),
+                                                contentColor = YandexColors.OnYellow
+                                            ),
+                                            shape = RoundedCornerShape(50)
+                                        ) {
+                                            Text("Загрузка…", fontWeight = FontWeight.Bold)
+                                        }
+                                    }
+                                    is AppUpdateState.ReadyToInstall -> {
+                                        Button(
+                                            onClick = {
+                                                viewModel.installDownloadedUpdate(
+                                                    this@MainActivity,
+                                                    updState.info,
+                                                    updState.apkPath
+                                                )
+                                            },
+                                            colors = ButtonDefaults.buttonColors(
+                                                containerColor = YandexColors.Yellow,
+                                                contentColor = YandexColors.OnYellow
+                                            ),
+                                            shape = RoundedCornerShape(50)
+                                        ) {
+                                            Text("Установить", fontWeight = FontWeight.ExtraBold)
+                                        }
+                                    }
+                                    else -> {
+                                        Button(
+                                            onClick = {
+                                                if (!dialogInfo.apkDownloadUrl.isNullOrBlank()) {
+                                                    viewModel.startUpdateDownload(this@MainActivity, dialogInfo)
+                                                } else {
+                                                    runCatching {
+                                                        startActivity(
+                                                            Intent(Intent.ACTION_VIEW, Uri.parse(dialogInfo.htmlUrl))
+                                                        )
+                                                    }
+                                                }
+                                            },
+                                            colors = ButtonDefaults.buttonColors(
+                                                containerColor = YandexColors.Yellow,
+                                                contentColor = YandexColors.OnYellow
+                                            ),
+                                            shape = RoundedCornerShape(50)
+                                        ) {
+                                            Text(
+                                                text = if (!dialogInfo.apkDownloadUrl.isNullOrBlank()) "Обновить" else "Скачать на GitHub",
+                                                fontWeight = FontWeight.ExtraBold
+                                            )
+                                        }
+                                    }
+                                }
+                            },
+                            dismissButton = {
+                                TextButton(
+                                    onClick = {
+                                        viewModel.dismissUpdateDialog(
+                                            rememberForVersion = updState is AppUpdateState.Available
+                                        )
+                                    }
+                                ) {
+                                    Text("Позже", color = YandexColors.TextPrimary)
+                                }
+                            }
+                        )
+                    }
                     }
                 }
             }

@@ -14,6 +14,10 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import ru.tgwave.stats.data.AiResolvedTrack
 import ru.tgwave.stats.data.AiSettings
+import ru.tgwave.stats.data.AppUpdateChecker
+import ru.tgwave.stats.data.AppUpdateInfo
+import ru.tgwave.stats.data.AppUpdateState
+import ru.tgwave.stats.data.InstallLaunchResult
 import ru.tgwave.stats.data.LyricsSearchHit
 import ru.tgwave.stats.data.StatsRepository
 import ru.tgwave.stats.data.TrackLyrics
@@ -92,6 +96,9 @@ data class LyricsUiState(
     val coverUrl: String? = null,
     val durationMs: Long = 0L,
     val lyrics: TrackLyrics? = null,
+    val translatedLines: List<String>? = null,
+    val showTranslation: Boolean = false,
+    val isTranslating: Boolean = false,
     val isLoading: Boolean = false,
     val errorMessage: String? = null
 )
@@ -124,6 +131,9 @@ data class MainUiState(
     val selectedSourceFilter: MediaSourceGroup? = null,
     val telegramMusicBot: String = TrackLaunchHelper.DEFAULT_TG_BOT,
     val fuzzyMatchingEnabled: Boolean = true,
+    val experimentalSyllableKaraoke: Boolean = false,
+    val currentVersionName: String = "2.1.0",
+    val updateState: AppUpdateState = AppUpdateState.Idle,
     val aiSettings: AiSettings = AiSettings(),
     val unresolvedTracks: List<UnresolvedTrackItem> = emptyList(),
     val lyricsUi: LyricsUiState = LyricsUiState(),
@@ -152,13 +162,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _statusMsg = MutableStateFlow<String?>(null)
 
     private var lyricsFetchJob: Job? = null
+    private var lyricsTranslateJob: Job? = null
+    private var updateCheckJob: Job? = null
+    private var updateDownloadJob: Job? = null
     private var snapshottedUnresolvedPool: List<UnresolvedTrackItem> = emptyList()
 
     private val _uiState = MutableStateFlow(
         MainUiState(
             aiSettings = repository.aiSettings.value,
             enabledSources = repository.enabledSources.value,
-            telegramMusicBot = repository.telegramMusicBot.value
+            telegramMusicBot = repository.telegramMusicBot.value,
+            experimentalSyllableKaraoke = repository.experimentalSyllableKaraoke.value,
+            currentVersionName = AppUpdateChecker.getCurrentVersionName(application)
         )
     )
     val uiState: StateFlow<MainUiState> = _uiState.asStateFlow()
@@ -168,6 +183,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     init {
         refreshPermissions()
+        viewModelScope.launch {
+            repository.experimentalSyllableKaraoke.collect { enabled ->
+                _uiState.value = _uiState.value.copy(experimentalSyllableKaraoke = enabled)
+            }
+        }
+        val nowMs = System.currentTimeMillis()
+        if (nowMs - repository.getLastUpdateCheckMs() >= AppUpdateChecker.CHECK_INTERVAL_MS) {
+            checkForUpdates(manual = false)
+        }
         viewModelScope.launch {
             repository.enabledSources.collect { sources ->
                 _uiState.value = _uiState.value.copy(enabledSources = sources)
@@ -431,6 +455,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     ) {
         if (title.isBlank()) return
         lyricsFetchJob?.cancel()
+        lyricsTranslateJob?.cancel()
         _lyricsUi.value = LyricsUiState(
             visible = true,
             followLive = followLive,
@@ -439,6 +464,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             coverUrl = coverUrl,
             durationMs = durationMs,
             lyrics = null,
+            translatedLines = null,
+            showTranslation = false,
+            isTranslating = false,
             isLoading = true,
             errorMessage = null
         )
@@ -477,7 +505,157 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun closeLyrics() {
         lyricsFetchJob?.cancel()
+        lyricsTranslateJob?.cancel()
         _lyricsUi.value = LyricsUiState(visible = false)
+    }
+
+    fun setExperimentalSyllableKaraoke(enabled: Boolean) {
+        repository.setExperimentalSyllableKaraoke(enabled)
+    }
+
+    fun toggleLyricsTranslation() {
+        val cur = _lyricsUi.value
+        val lyr = cur.lyrics ?: return
+        if (!cur.visible || cur.isTranslating) return
+        if (cur.showTranslation) {
+            _lyricsUi.value = cur.copy(showTranslation = false)
+            return
+        }
+        if (cur.translatedLines != null) {
+            _lyricsUi.value = cur.copy(showTranslation = true)
+            return
+        }
+        val lines = if (lyr.syncedLines.isNotEmpty()) lyr.syncedLines.map { it.text } else lyr.plainLines
+        if (lines.isEmpty()) return
+        val reqArtist = cur.artist
+        val reqTitle = cur.title
+        _lyricsUi.value = cur.copy(isTranslating = true)
+        lyricsTranslateJob?.cancel()
+        lyricsTranslateJob = viewModelScope.launch {
+            val result = runCatching {
+                repository.translateLyricsToRussian(reqArtist, reqTitle, lines)
+            }.getOrNull()
+            val latest = _lyricsUi.value
+            if (!latest.visible || !latest.artist.equals(reqArtist, true) || !latest.title.equals(reqTitle, true)) {
+                return@launch
+            }
+            if (result != null) {
+                _lyricsUi.value = latest.copy(
+                    translatedLines = result,
+                    showTranslation = true,
+                    isTranslating = false
+                )
+            } else {
+                _lyricsUi.value = latest.copy(isTranslating = false)
+                _statusMsg.value = "Не удалось перевести текст"
+            }
+        }
+    }
+
+    fun checkForUpdates(manual: Boolean) {
+        val curVer = _uiState.value.currentVersionName
+        updateCheckJob?.cancel()
+        if (manual) {
+            _uiState.value = _uiState.value.copy(updateState = AppUpdateState.Checking)
+        }
+        updateCheckJob = viewModelScope.launch {
+            val res = AppUpdateChecker.checkLatestRelease(curVer)
+            res.onSuccess { info ->
+                repository.setLastUpdateCheckMs(System.currentTimeMillis())
+                if (info != null) {
+                    val dismissed = !manual && info.tagName == repository.getDismissedUpdateTag()
+                    _uiState.value = _uiState.value.copy(
+                        updateState = AppUpdateState.Available(info = info, showDialog = !dismissed)
+                    )
+                } else {
+                    _uiState.value = _uiState.value.copy(updateState = AppUpdateState.UpToDate(curVer))
+                    if (manual) {
+                        _statusMsg.value = "У тебя последняя версия ($curVer)"
+                    }
+                }
+            }.onFailure { err ->
+                val msg = err.message ?: "Не удалось проверить обновления"
+                if (manual) {
+                    _uiState.value = _uiState.value.copy(updateState = AppUpdateState.Error(msg))
+                    _statusMsg.value = msg
+                }
+            }
+        }
+    }
+
+    fun openUpdateDialog() {
+        val cur = _uiState.value.updateState
+        if (cur is AppUpdateState.Available) {
+            _uiState.value = _uiState.value.copy(updateState = cur.copy(showDialog = true))
+        }
+    }
+
+    fun dismissUpdateDialog(rememberForVersion: Boolean) {
+        val cur = _uiState.value.updateState
+        when (cur) {
+            is AppUpdateState.Available -> {
+                if (rememberForVersion) {
+                    repository.setDismissedUpdateTag(cur.info.tagName)
+                }
+                _uiState.value = _uiState.value.copy(updateState = cur.copy(showDialog = false))
+            }
+            is AppUpdateState.Downloading -> {
+                updateDownloadJob?.cancel()
+                _uiState.value = _uiState.value.copy(
+                    updateState = AppUpdateState.Available(cur.info, showDialog = false)
+                )
+            }
+            is AppUpdateState.ReadyToInstall -> {
+                _uiState.value = _uiState.value.copy(
+                    updateState = AppUpdateState.Available(cur.info, showDialog = false)
+                )
+            }
+            else -> Unit
+        }
+    }
+
+    fun startUpdateDownload(context: Context, info: AppUpdateInfo) {
+        updateDownloadJob?.cancel()
+        _uiState.value = _uiState.value.copy(updateState = AppUpdateState.Downloading(info, 0))
+        updateDownloadJob = viewModelScope.launch {
+            val res = AppUpdateChecker.downloadUpdateApk(context.applicationContext, info) { pct ->
+                val current = _uiState.value.updateState
+                if (current is AppUpdateState.Downloading) {
+                    _uiState.value = _uiState.value.copy(
+                        updateState = AppUpdateState.Downloading(info, pct)
+                    )
+                }
+            }
+            res.onSuccess { file ->
+                val launch = AppUpdateChecker.installApk(context, file)
+                _uiState.value = _uiState.value.copy(
+                    updateState = AppUpdateState.ReadyToInstall(info, file.absolutePath)
+                )
+                if (launch == InstallLaunchResult.NEEDS_UNKNOWN_SOURCES_PERMISSION) {
+                    _statusMsg.value = "Разреши установку для Волны и нажми «Установить»"
+                } else if (launch == InstallLaunchResult.FAILED) {
+                    _statusMsg.value = "Не удалось открыть установщик APK"
+                }
+            }.onFailure { err ->
+                _uiState.value = _uiState.value.copy(
+                    updateState = AppUpdateState.Available(info, showDialog = false)
+                )
+                _statusMsg.value = err.message ?: "Не удалось скачать обновление"
+            }
+        }
+    }
+
+    fun installDownloadedUpdate(context: Context, info: AppUpdateInfo, apkPath: String) {
+        val launch = AppUpdateChecker.installApk(context, java.io.File(apkPath))
+        when (launch) {
+            InstallLaunchResult.LAUNCHED -> Unit
+            InstallLaunchResult.NEEDS_UNKNOWN_SOURCES_PERMISSION -> {
+                _statusMsg.value = "Разреши установку для Волны и нажми «Установить»"
+            }
+            InstallLaunchResult.FAILED -> {
+                _statusMsg.value = "Не удалось открыть установщик APK"
+            }
+        }
     }
 
     fun pasteCustomLyrics(rawText: String) {

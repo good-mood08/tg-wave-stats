@@ -1,5 +1,6 @@
 package ru.tgwave.stats.data
 
+import android.content.Context
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -879,18 +880,28 @@ class LyricsRepository(private val db: StatsDatabaseHelper) {
 
     fun parseLrc(lrcText: String): List<LyricLine> {
         val result = mutableListOf<LyricLine>()
+        val offsetRegex = Regex("(?i)^\\[offset:\\s*([+-]?\\d+)]")
+        var offsetMs = 0L
+        for (rawLine in lrcText.lineSequence()) {
+            val trimmed = rawLine.trim()
+            val om = offsetRegex.find(trimmed)
+            if (om != null) {
+                offsetMs = om.groupValues[1].toLongOrNull() ?: 0L
+            }
+        }
         for (rawLine in lrcText.lineSequence()) {
             val matches = lrcTimestampRegex.findAll(rawLine).toList()
             if (matches.isEmpty()) continue
             val rawContent = rawLine.substring(matches.last().range.last + 1).trim()
             if (rawContent.isEmpty()) continue
 
-            // Support Enhanced LRC word timestamps <mm:ss.xx>word
+            // Support Enhanced LRC word timestamps <mm:ss.xx>word (including implicit first-word time)
             val wordMatches = wordTimestampRegex.findAll(rawContent).toList()
-            val wordTs: List<Long>?
+            val parsedWords = mutableListOf<Long>()
             val content: String
+            val wordCount: Int
+            val startsWithTag = rawContent.trimStart().startsWith("<")
             if (wordMatches.isNotEmpty()) {
-                val parsedWords = mutableListOf<Long>()
                 for (wm in wordMatches) {
                     val mVal = wm.groupValues[1].toLongOrNull() ?: continue
                     val sVal = wm.groupValues[2].toLongOrNull() ?: continue
@@ -901,14 +912,13 @@ class LyricsRepository(private val db: StatsDatabaseHelper) {
                         2 -> (fRaw.toLongOrNull() ?: 0L) * 10L
                         else -> fRaw.take(3).toLongOrNull() ?: 0L
                     }
-                    parsedWords.add(mVal * 60_000L + sVal * 1000L + msVal)
+                    parsedWords.add((mVal * 60_000L + sVal * 1000L + msVal - offsetMs).coerceAtLeast(0L))
                 }
                 content = wordTimestampRegex.replace(rawContent, "").replace(Regex("\\s{2,}"), " ").trim()
-                val wordCount = content.split(Regex("\\s+")).count { it.isNotBlank() }
-                wordTs = if (parsedWords.size == wordCount && wordCount > 0) parsedWords else null
+                wordCount = content.split(Regex("\\s+")).count { it.isNotBlank() }
             } else {
                 content = rawContent
-                wordTs = null
+                wordCount = 0
             }
             if (content.isEmpty()) continue
 
@@ -922,9 +932,16 @@ class LyricsRepository(private val db: StatsDatabaseHelper) {
                     2 -> (fracRaw.toLongOrNull() ?: 0L) * 10L
                     else -> fracRaw.take(3).toLongOrNull() ?: 0L
                 }
+                val lineTimeMs = (mins * 60_000L + secs * 1000L + millis - offsetMs).coerceAtLeast(0L)
+                val wordTs: List<Long>? = when {
+                    wordMatches.isEmpty() || wordCount <= 0 -> null
+                    parsedWords.size == wordCount -> parsedWords.toList()
+                    parsedWords.size == wordCount - 1 && !startsWithTag -> listOf(lineTimeMs) + parsedWords
+                    else -> null
+                }
                 result.add(
                     LyricLine(
-                        timeMs = mins * 60_000L + secs * 1000L + millis,
+                        timeMs = lineTimeMs,
                         text = content,
                         wordTimestampsMs = wordTs
                     )
@@ -932,6 +949,108 @@ class LyricsRepository(private val db: StatsDatabaseHelper) {
             }
         }
         return result.sortedBy { it.timeMs }
+    }
+
+    suspend fun translateLyricsToRussian(
+        context: Context,
+        artist: String,
+        title: String,
+        lines: List<String>
+    ): List<String>? = withContext(Dispatchers.IO) {
+        if (lines.isEmpty()) return@withContext emptyList()
+        val cacheKey = "${artist.trim().lowercase(Locale.ROOT)}::${title.trim().lowercase(Locale.ROOT)}"
+        val prefs = context.getSharedPreferences(TRANSLATION_CACHE_PREFS, Context.MODE_PRIVATE)
+        prefs.getString(cacheKey, null)?.let { cachedJson ->
+            runCatching {
+                val arr = JSONArray(cachedJson)
+                if (arr.length() == lines.size) {
+                    return@withContext List(arr.length()) { idx -> arr.optString(idx, "") }
+                }
+            }
+        }
+
+        val translated = MutableList(lines.size) { "" }
+        val nonBlankIndices = lines.indices.filter { lines[it].isNotBlank() }
+        if (nonBlankIndices.isEmpty()) return@withContext translated
+
+        val batches = mutableListOf<List<Int>>()
+        var currentBatch = mutableListOf<Int>()
+        var currentChars = 0
+        for (idx in nonBlankIndices) {
+            val lineLen = lines[idx].trim().length + 1
+            if (currentBatch.isNotEmpty() && (currentBatch.size >= 18 || currentChars + lineLen > 1100)) {
+                batches.add(currentBatch)
+                currentBatch = mutableListOf()
+                currentChars = 0
+            }
+            currentBatch.add(idx)
+            currentChars += lineLen
+        }
+        if (currentBatch.isNotEmpty()) batches.add(currentBatch)
+
+        var anySuccess = false
+        for (batch in batches) {
+            val joined = batch.joinToString("\n") { lines[it].trim() }
+            val batchResult = runCatching {
+                val encoded = URLEncoder.encode(joined, "UTF-8")
+                val body = httpGet(
+                    urlString = "https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=ru&dt=t&q=$encoded",
+                    timeoutMs = 7000,
+                    userAgent = "Mozilla/5.0"
+                ) ?: return@runCatching null
+                val outer = JSONArray(body)
+                val segs = outer.optJSONArray(0) ?: return@runCatching null
+                val combined = buildString {
+                    for (i in 0 until segs.length()) {
+                        val seg = segs.optJSONArray(i) ?: continue
+                        append(seg.optString(0, ""))
+                    }
+                }
+                combined.split('\n').map { it.trim() }
+            }.getOrNull() ?: continue
+
+            anySuccess = true
+            batch.forEachIndexed { localIdx, origIdx ->
+                translated[origIdx] = batchResult.getOrNull(localIdx).orEmpty()
+            }
+        }
+
+        if (!anySuccess) return@withContext null
+
+        runCatching {
+            val editor = prefs.edit()
+            if (prefs.all.size >= 80) {
+                val toRemove = prefs.all.keys.take(40)
+                toRemove.forEach { editor.remove(it) }
+            }
+            val arr = JSONArray()
+            translated.forEach { arr.put(it) }
+            editor.putString(cacheKey, arr.toString()).apply()
+        }
+        translated
+    }
+
+    companion object {
+        private const val TRANSLATION_CACHE_PREFS = "tg_wave_lyrics_ru_cache"
+
+        fun needsRussianTranslation(lyrics: TrackLyrics?): Boolean {
+            if (lyrics == null || lyrics.isInstrumental) return false
+            val texts = if (lyrics.syncedLines.isNotEmpty()) lyrics.syncedLines.map { it.text } else lyrics.plainLines
+            if (texts.isEmpty()) return false
+            var totalLetters = 0
+            var cyrillicLetters = 0
+            for (line in texts) {
+                for (ch in line) {
+                    if (ch.isLetter()) {
+                        totalLetters++
+                        if (ch in 'А'..'я' || ch == 'ё' || ch == 'Ё') {
+                            cyrillicLetters++
+                        }
+                    }
+                }
+            }
+            return totalLetters >= 20 && (cyrillicLetters.toFloat() / totalLetters.toFloat()) < 0.35f
+        }
     }
 
     private fun lyricsArtistMatches(candArtist: String, targetArtist: String): Boolean {

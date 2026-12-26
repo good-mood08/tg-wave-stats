@@ -49,6 +49,11 @@ class StatsRepository private constructor(context: Context) {
     private val _fuzzyMatchingEnabled = MutableStateFlow(prefs.getBoolean(KEY_FUZZY_MATCHING, true))
     val fuzzyMatchingEnabled: StateFlow<Boolean> = _fuzzyMatchingEnabled.asStateFlow()
 
+    private val _experimentalSyllableKaraoke = MutableStateFlow(
+        prefs.getBoolean(KEY_EXPERIMENTAL_SYLLABLE_KARAOKE, false)
+    )
+    val experimentalSyllableKaraoke: StateFlow<Boolean> = _experimentalSyllableKaraoke.asStateFlow()
+
     private val _enabledSources = MutableStateFlow(loadEnabledSourcesFromPrefs())
     val enabledSources: StateFlow<Set<MediaSourceGroup>> = _enabledSources.asStateFlow()
 
@@ -145,6 +150,23 @@ class StatsRepository private constructor(context: Context) {
     fun setFuzzyMatchingEnabled(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_FUZZY_MATCHING, enabled).apply()
         _fuzzyMatchingEnabled.value = enabled
+    }
+
+    fun setExperimentalSyllableKaraoke(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_EXPERIMENTAL_SYLLABLE_KARAOKE, enabled).apply()
+        _experimentalSyllableKaraoke.value = enabled
+    }
+
+    fun getLastUpdateCheckMs(): Long = prefs.getLong(KEY_LAST_UPDATE_CHECK_MS, 0L)
+
+    fun setLastUpdateCheckMs(ms: Long) {
+        prefs.edit().putLong(KEY_LAST_UPDATE_CHECK_MS, ms).apply()
+    }
+
+    fun getDismissedUpdateTag(): String? = prefs.getString(KEY_DISMISSED_UPDATE_TAG, null)
+
+    fun setDismissedUpdateTag(tag: String?) {
+        prefs.edit().putString(KEY_DISMISSED_UPDATE_TAG, tag).apply()
     }
 
     private fun loadEnabledSourcesFromPrefs(): Set<MediaSourceGroup> {
@@ -295,6 +317,12 @@ class StatsRepository private constructor(context: Context) {
 
     fun saveCustomLyrics(artist: String, title: String, rawText: String): TrackLyrics? =
         lyricsRepo.saveCustomLyrics(artist, title, rawText)
+
+    suspend fun translateLyricsToRussian(
+        artist: String,
+        title: String,
+        lines: List<String>
+    ): List<String>? = lyricsRepo.translateLyricsToRussian(appContext, artist, title, lines)
 
     suspend fun searchLyricsBySnippet(snippet: String): List<LyricsSearchHit> =
         lyricsRepo.searchBySnippet(snippet)
@@ -660,6 +688,9 @@ class StatsRepository private constructor(context: Context) {
 
     companion object {
         private const val KEY_FUZZY_MATCHING = "fuzzy_tg_packages"
+        private const val KEY_EXPERIMENTAL_SYLLABLE_KARAOKE = "experimental_syllable_karaoke_v1"
+        private const val KEY_LAST_UPDATE_CHECK_MS = "last_update_check_ms_v1"
+        private const val KEY_DISMISSED_UPDATE_TAG = "dismissed_update_tag_v1"
         private const val KEY_ENABLED_SOURCES = "enabled_media_sources_v1"
         private const val KEY_TG_MUSIC_BOT = "telegram_music_bot_v1"
         private const val KEY_CATALOG_V5_MIGRATED = "catalog_v8_genius_cascade_migrated"
