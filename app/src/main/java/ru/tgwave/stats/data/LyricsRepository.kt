@@ -87,6 +87,9 @@ class LyricsRepository(private val db: StatsDatabaseHelper) {
         var bestPlainObj: JSONObject? = null
         var bestPlainArtist = cleanArtist
         var bestPlainTitle = cleanTitle
+        var fallbackSyncedObj: JSONObject? = null
+        var fallbackSyncedArtist = cleanArtist
+        var fallbackSyncedTitle = cleanTitle
         var referencePlainLyrics: String? = cachedFallback?.plainLyrics?.takeIf { it.isNotBlank() }
 
         fun rememberPlainCandidate(obj: JSONObject, artistLbl: String, titleLbl: String) {
@@ -104,7 +107,7 @@ class LyricsRepository(private val db: StatsDatabaseHelper) {
         fun hasSynced(obj: JSONObject): Boolean =
             obj.optString("syncedLyrics", "").let { it.isNotBlank() && it != "null" }
 
-        // 1. Exact /api/get lookup (includes ё->е folded variants; never stop early on plain-only)
+        // 1. Exact /api/get lookup (includes ё->е folded variants; check duration tightly before early return)
         if (!isTempoModified && hasKnownArtist) {
             for (aCandidate in artistVariants) {
                 for (tCandidate in titleVariants) {
@@ -115,11 +118,26 @@ class LyricsRepository(private val db: StatsDatabaseHelper) {
                     if (!exactSynced && !exactPlain && !exactInstr) continue
                     val exactArtist = exactObj.optString("artistName", "")
                     if (exactArtist.isBlank() || lyricsArtistMatches(exactArtist, cleanArtist)) {
-                        if (exactSynced || exactInstr) {
+                        if (exactInstr) {
                             val saved = saveRecord(lookupKey, exactObj, cleanArtist, cleanTitle, durationMs, isTempoModified)
                             return@withContext recordToTrackLyrics(saved, cleanArtist, cleanTitle)
                         }
-                        rememberPlainCandidate(exactObj, cleanArtist, cleanTitle)
+                        if (exactSynced) {
+                            val exactDur = exactObj.optDouble("duration", 0.0).toInt()
+                            val durMismatch = durationSec != null && durationSec > 0 && exactDur > 0 && abs(exactDur - durationSec) > 6
+                            if (!durMismatch) {
+                                val saved = saveRecord(lookupKey, exactObj, cleanArtist, cleanTitle, durationMs, isTempoModified)
+                                return@withContext recordToTrackLyrics(saved, cleanArtist, cleanTitle)
+                            }
+                            if (fallbackSyncedObj == null) {
+                                fallbackSyncedObj = exactObj
+                                fallbackSyncedArtist = cleanArtist
+                                fallbackSyncedTitle = cleanTitle
+                            }
+                            rememberPlainCandidate(exactObj, cleanArtist, cleanTitle)
+                        } else {
+                            rememberPlainCandidate(exactObj, cleanArtist, cleanTitle)
+                        }
                     }
                 }
             }
@@ -263,7 +281,11 @@ class LyricsRepository(private val db: StatsDatabaseHelper) {
             }
         }
 
-        // 4. Final fallback: return the best plain-only lyrics we collected (or the existing cached plain record)
+        // 4. Final fallback: return duration-mismatched synced match if found, else best plain-only lyrics
+        if (fallbackSyncedObj != null) {
+            val saved = saveRecord(lookupKey, fallbackSyncedObj!!, fallbackSyncedArtist, fallbackSyncedTitle, durationMs, isTempoModified)
+            return@withContext recordToTrackLyrics(saved, fallbackSyncedArtist, fallbackSyncedTitle)
+        }
         if (bestPlainObj != null) {
             val saved = saveRecord(lookupKey, bestPlainObj!!, bestPlainArtist, bestPlainTitle, durationMs, isTempoModified)
             return@withContext recordToTrackLyrics(saved, bestPlainArtist, bestPlainTitle)
@@ -819,7 +841,28 @@ class LyricsRepository(private val db: StatsDatabaseHelper) {
             if (synced != null) score += 5.5f
             if (!isTempoModified && durationSec != null && durationSec > 0) {
                 val candDur = obj.optDouble("duration", 0.0).toInt()
-                if (candDur > 0 && abs(candDur - durationSec) <= 8) score += 1f
+                if (candDur > 0) {
+                    val diff = abs(candDur - durationSec)
+                    score += when {
+                        diff <= 1 -> 3.2f
+                        diff <= 3 -> 2.3f
+                        diff <= 5 -> 1.2f
+                        diff <= 8 -> 0.3f
+                        diff <= 16 -> -1.5f
+                        else -> -4.5f
+                    }
+                }
+                if (synced != null && durationSec > 30) {
+                    val lastTs = lrcTimestampRegex.findAll(synced).lastOrNull()
+                    if (lastTs != null) {
+                        val mVal = lastTs.groupValues[1].toLongOrNull() ?: 0L
+                        val sVal = lastTs.groupValues[2].toLongOrNull() ?: 0L
+                        val lastMs = mVal * 60_000L + sVal * 1000L
+                        if (lastMs > (durationSec + 20) * 1000L) {
+                            score -= 3.5f
+                        }
+                    }
+                }
             }
 
             if (score > bestScore) {

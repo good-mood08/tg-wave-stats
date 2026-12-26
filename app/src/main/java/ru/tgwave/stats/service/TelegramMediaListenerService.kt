@@ -725,7 +725,7 @@ class TelegramMediaListenerService : NotificationListenerService() {
     ): Long {
         val state = playbackState ?: activeSessionToken?.let { registeredControllers[it]?.playbackState }
         val rawPos = if (state != null && state.position >= 0L) {
-            if (isPlayingState(state.state)) {
+            if (state.state == PlaybackState.STATE_PLAYING) {
                 val speed = if (state.playbackSpeed > 0f) state.playbackSpeed else 1f
                 val anchorElapsed = if (state.lastPositionUpdateTime > 0L) {
                     state.lastPositionUpdateTime
@@ -863,6 +863,9 @@ class TelegramMediaListenerService : NotificationListenerService() {
         }
         val nowElapsed = SystemClock.elapsedRealtime()
         val pos = computeCurrentPositionMs(tracked)
+        val activePlaybackState = activeSessionToken?.let { registeredControllers[it]?.playbackState }
+        val isBuffering = activePlaybackState?.state == PlaybackState.STATE_BUFFERING
+        val effectiveSpeed = if (isBuffering) 0f else (tracked.playbackSpeed.takeIf { it > 0f } ?: 1f)
         repository.updateLiveNowPlaying(
             LiveNowPlaying(
                 title = tracked.title,
@@ -872,7 +875,7 @@ class TelegramMediaListenerService : NotificationListenerService() {
                 accumulatedMs = tracked.baseListenedMs + currentAccumulatedMs(tracked),
                 positionMs = pos,
                 positionTimestampElapsedMs = nowElapsed,
-                playbackSpeed = tracked.playbackSpeed.takeIf { it > 0f } ?: 1f,
+                playbackSpeed = effectiveSpeed,
                 isPlaying = tracked.isPlaying,
                 coverBitmap = tracked.coverBitmap,
                 coverUrl = tracked.remoteCoverUrl,

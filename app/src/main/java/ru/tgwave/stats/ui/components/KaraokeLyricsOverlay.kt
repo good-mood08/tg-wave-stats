@@ -137,7 +137,6 @@ fun KaraokeLyricsOverlay(
 ) {
     val coroutineScope = rememberCoroutineScope()
     val context = LocalContext.current
-    val outputLatencyMs = remember(artist, title) { detectOutputLatencyMs(context) }
 
     var rawColors by remember(artist, title) {
         mutableStateOf(Color(0xFF3A295F) to Color(0xFF14111E))
@@ -150,11 +149,12 @@ fun KaraokeLyricsOverlay(
 
     val isPlaying = isLiveTrack && liveNowPlaying?.isPlaying == true
     val durMs = if (isLiveTrack) (liveNowPlaying?.durationMs ?: 0L) else 0L
+    val outputLatencyMs = remember(artist, title, isPlaying) { detectOutputLatencyMs(context) }
 
     // Smooth 60fps interpolated position reading (pos, ts, speed) atomically from the same snapshot
     val livePosInput = liveNowPlaying?.positionMs ?: 0L
     val serviceTs = liveNowPlaying?.positionTimestampElapsedMs ?: 0L
-    val speed = liveNowPlaying?.playbackSpeed?.takeIf { it > 0f } ?: 1f
+    val speed = (liveNowPlaying?.playbackSpeed ?: 1f).coerceAtLeast(0f)
     val latestClock by rememberUpdatedState(Triple(livePosInput, serviceTs, speed))
     val latestDurMs by rememberUpdatedState(durMs)
 
@@ -168,7 +168,7 @@ fun KaraokeLyricsOverlay(
             kotlinx.coroutines.delay(33L)
             val (pos, ts, spd) = latestClock
             val maxDur = latestDurMs
-            val delta = if (ts > 0L) (SystemClock.elapsedRealtime() - ts).coerceIn(0L, 4000L) else 0L
+            val delta = if (ts > 0L) (SystemClock.elapsedRealtime() - ts).coerceIn(0L, 1_200L) else 0L
             val next = pos + (delta * spd).toLong()
             smoothPosMs = if (maxDur > 0L) next.coerceIn(0L, maxDur) else next
         }
@@ -861,12 +861,13 @@ fun KaraokeLyricsOverlay(
 
 private fun detectOutputLatencyMs(context: Context): Long = runCatching {
     val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return@runCatching 0L
-    val devices = am.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+    @Suppress("DEPRECATION")
     when {
-        devices.any { it.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP } -> 150L
-        Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && devices.any {
-            it.type == AudioDeviceInfo.TYPE_BLE_HEADSET || it.type == AudioDeviceInfo.TYPE_BLE_SPEAKER
-        } -> 60L
+        am.isBluetoothA2dpOn -> 120L
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && (
+            am.communicationDevice?.type == AudioDeviceInfo.TYPE_BLE_HEADSET ||
+                am.communicationDevice?.type == AudioDeviceInfo.TYPE_BLE_SPEAKER
+            ) -> 60L
         else -> 0L
     }
 }.getOrDefault(0L)
@@ -960,10 +961,10 @@ private fun SyncedLyricsList(
         }
     }
 
-    // Neutral sync matched directly to MediaSession playback clock (+40ms visual transition ease)
+    // Strict sync matched directly to compensated playback clock (never flip early)
     val activeIndex = remember(lines, currentPosMs, isLiveTrack) {
         if (!isLiveTrack) -1
-        else lines.indexOfLast { it.timeMs <= currentPosMs + 40L }
+        else lines.indexOfLast { it.timeMs <= currentPosMs }
     }
 
     val introRemainingMs = if (lines.isNotEmpty()) lines.first().timeMs - currentPosMs else 0L
